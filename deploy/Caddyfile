@@ -1,0 +1,26 @@
+# Atlas 私网同源入口模板（W01 骨架）
+# 职责：静态资源（W12 PWA 构建产物）+ /api 反向代理 + 存活探针。
+# TLS、域名与访问控制在部署阶段配置；SSE 路径禁用缓冲。
+:8081 {
+	root * /srv
+
+	# API 与事件流：flush_interval -1 保证 SSE 不被缓冲
+	handle /api/* {
+		reverse_proxy api:8000 {
+			flush_interval -1
+		}
+	}
+
+	handle /livez {
+		reverse_proxy api:8000
+	}
+
+	handle /readyz {
+		reverse_proxy api:8000
+	}
+
+	# PWA 静态外壳（W12 构建产物就位后启用）
+	handle {
+		file_server
+	}
+}

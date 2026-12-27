@@ -1,0 +1,51 @@
+name: atlas
+
+services:
+  postgres:
+    # 开发期浮动到 16-alpine；生产发布（W15）前固定到镜像摘要，见 ADR-0001
+    image: postgres:16-alpine
+    container_name: atlas-postgres
+    environment:
+      POSTGRES_USER: atlas
+      POSTGRES_PASSWORD: ${ATLAS_PG_PASSWORD:-atlas_dev_only}
+      POSTGRES_DB: atlas
+    ports:
+      # 仅绑定回环，避免共享主机上再次出现 0.0.0.0 暴露（issues.md #1）
+      - "127.0.0.1:5440:5432"
+    volumes:
+      - atlas-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atlas -d atlas"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    container_name: atlas-api
+    environment:
+      DATABASE_URL: postgresql+psycopg://atlas:${ATLAS_PG_PASSWORD:-atlas_dev_only}@postgres:5432/atlas
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "127.0.0.1:8080:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  caddy:
+    # 私网同源入口模板；TLS 与域名在部署阶段配置（Atlas-02 §7）
+    image: caddy:2-alpine
+    container_name: atlas-caddy
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - api
+    profiles: ["proxy"]
+
+volumes:
+  atlas-pgdata:
