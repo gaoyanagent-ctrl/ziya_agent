@@ -68,7 +68,12 @@ def engine(migrated_db: None) -> Iterator[Engine]:
 @pytest.fixture(autouse=True)
 def truncate_tables(engine: Engine) -> Iterator[None]:
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE app.sessions, app.users, app.auth_attempts, app.audit CASCADE"))
+        conn.execute(
+            text(
+                "TRUNCATE app.sessions, app.users, app.auth_attempts, app.audit, "
+                "app.projects, app.tasks, app.runs, app.task_events, app.idempotency_keys CASCADE"
+            )
+        )
     yield
 
 

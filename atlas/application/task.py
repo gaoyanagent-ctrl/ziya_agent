@@ -1,0 +1,505 @@
+"""任务与事件用例（M02 / W02）。
+
+契约（Atlas-02 §6）：创建幂等（Idempotency-Key）、命令携带 If-Match 版本、
+事件事务内顺序编号（事务发件箱）、keyset 游标分页。
+事务纪律：本服务负责 commit/rollback；仓储只 add/flush。
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from sqlalchemy.orm import Session
+
+from atlas.domain.task import (
+    TERMINAL_STATUSES,
+    TaskCommand,
+    TaskStatus,
+    allowed_actions,
+    command_transition,
+    internal_transition,
+)
+from atlas.ports.auth import Clock
+from atlas.ports.task import (
+    IdempotencyRecord,
+    IdempotencyRepository,
+    ProjectRepository,
+    RunRecord,
+    RunRepository,
+    TaskEventRecord,
+    TaskEventRepository,
+    TaskRecord,
+    TaskRepository,
+)
+
+MAX_GOAL_LENGTH = 16000
+DEFAULT_LIMIT = 20
+MAX_LIMIT = 100
+IDEMPOTENCY_RETENTION = timedelta(days=7)  # 「至少保留 7 天」；清理作业 W13
+KINDS = ("chat", "research", "knowledge", "build", "learn")
+MAX_STEPS_LIMIT = 30
+MAX_ACTIVE_SECONDS = 1800
+ROUTE_CREATE_TASK = "POST /tasks"
+ROUTE_COMMANDS = "POST /tasks/{id}/commands"
+TERMINAL_EVENT = "task.finished"
+
+
+class TaskError(Exception):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status: int = 400,
+        retryable: bool = False,
+        details: dict | None = None,
+    ):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+        self.retryable = retryable
+        self.details = details or {}
+
+
+def request_hash(body: dict) -> str:
+    """规范化请求摘要：键排序、紧凑分隔符、UTF-8。"""
+    raw = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def encode_cursor(created_at: datetime, task_id: str) -> str:
+    raw = json.dumps({"t": created_at.isoformat(), "id": task_id}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def decode_cursor(cursor: str) -> tuple[datetime, str]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+        return datetime.fromisoformat(raw["t"]), str(raw["id"])
+    except Exception as exc:
+        raise TaskError("INVALID_CURSOR", "分页游标无效") from exc
+
+
+@dataclass(frozen=True)
+class CreatedTask:
+    status_code: int
+    response: dict
+
+
+class TaskService:
+    def __init__(
+        self,
+        *,
+        tasks: TaskRepository,
+        events: TaskEventRepository,
+        idempotency: IdempotencyRepository,
+        projects: ProjectRepository,
+        runs: RunRepository,
+        clock: Clock,
+        db: Session,
+    ):
+        self._tasks = tasks
+        self._events = events
+        self._idempotency = idempotency
+        self._projects = projects
+        self._runs = runs
+        self._clock = clock
+        self._db = db
+
+    # -- 查询 --
+
+    async def get_record(self, owner_id: str, task_id: str) -> TaskRecord:
+        record = await self._tasks.get_for_owner(task_id, owner_id)
+        if record is None:
+            raise TaskError("TASK_NOT_FOUND", "任务不存在或不可见", status=404)
+        record.last_seq = await self._events.latest_seq(task_id)
+        return record
+
+    async def list_records(
+        self,
+        owner_id: str,
+        *,
+        project_id: str | None = None,
+        status: TaskStatus | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIMIT,
+    ) -> tuple[list[TaskRecord], str | None]:
+        limit = min(max(limit, 1), MAX_LIMIT)
+        after = decode_cursor(cursor) if cursor else None
+        records, next_key = await self._tasks.list_for_owner(
+            owner_id, project_id=project_id, status=status, after=after, limit=limit
+        )
+        for record in records:
+            # W02 接受每页 N 次 latest_seq；批量聚合在 W10 性能优化时处理
+            record.last_seq = await self._events.latest_seq(record.id)
+        next_cursor = encode_cursor(*next_key) if next_key else None
+        return records, next_cursor
+
+    async def fetch_events_after(
+        self, task_id: str, after_seq: int, limit: int = 200
+    ) -> list[TaskEventRecord]:
+        """前置条件：调用方已完成归属校验（get_record）。SSE 循环内部使用。"""
+        return await self._events.list_after(task_id, after_seq, limit)
+
+    async def list_queued_tasks(self, limit: int = 10) -> list[TaskRecord]:
+        """供 Worker 调度（W02 模拟；W03 改为 FOR UPDATE SKIP LOCKED 租约领取）。"""
+        return await self._tasks.list_queued(limit)
+
+    def snapshot(self, task: TaskRecord) -> dict:
+        return {
+            "id": task.id,
+            "project_id": task.project_id,
+            "kind": task.kind,
+            "goal": task.goal,
+            "privacy": task.privacy,
+            "priority": task.priority,
+            "parent_id": task.parent_id,
+            "status": task.status.value,
+            "version": task.version,
+            "last_seq": task.last_seq,
+            "available_actions": allowed_actions(task.status),
+            "created_at": task.created_at.isoformat(),
+            "updated_at": task.updated_at.isoformat(),
+            "events_url": f"/api/v1/tasks/{task.id}/events",
+        }
+
+    # -- 创建（幂等） --
+
+    async def create_task(
+        self,
+        *,
+        owner_id: str,
+        body: dict,
+        idempotency_key: str,
+        trace_id: str,
+    ) -> CreatedTask:
+        self._validate_create_body(body)
+
+        # 先核验访问权（项目归属），再读幂等记录（Atlas-02 §6）
+        project_id = body.get("project_id")
+        if project_id:
+            project = await self._projects.get_for_owner(project_id, owner_id)
+            if project is None:
+                raise TaskError("PROJECT_NOT_FOUND", "项目不存在或不可见", status=404)
+        else:
+            project = await self._projects.ensure_default(owner_id)
+            project_id = project.id
+
+        digest = request_hash(body)
+        existing = await self._idempotency.get(owner_id, ROUTE_CREATE_TASK, idempotency_key)
+        if existing is not None:
+            if existing.request_hash == digest:
+                return CreatedTask(existing.status_code, existing.response)
+            raise TaskError("IDEMPOTENCY_CONFLICT", "幂等键已用于不同内容", status=409)
+
+        now = self._clock.now()
+        limits = body.get("limits") or {}
+        task = TaskRecord(
+            id=str(uuid.uuid4()),
+            owner_id=owner_id,
+            project_id=project_id,
+            kind=body["kind"],
+            goal=body["goal"],
+            status=TaskStatus.QUEUED,
+            version=1,
+            privacy=body.get("privacy", "private"),
+            priority=int(body.get("priority", 0)),
+            available_at=now,
+            parent_id=body.get("parent_id"),
+            created_at=now,
+            updated_at=now,
+        )
+        await self._tasks.add(task)
+        run = RunRecord(
+            id=str(uuid.uuid4()),
+            task_id=task.id,
+            graph_version="w02-mock",
+            epoch=0,
+            lease_owner="",
+            lease_until=None,
+            attempt=0,
+            remaining_steps=limits.get("max_steps"),
+            created_at=now,
+            updated_at=now,
+        )
+        await self._runs.add(run)
+        await self._append_event(task, "task.created", trace_id=trace_id)
+        response = self._creation_response(task)
+
+        record = IdempotencyRecord(
+            owner_id=owner_id,
+            route=ROUTE_CREATE_TASK,
+            key=idempotency_key,
+            request_hash=digest,
+            status_code=202,
+            response=response,
+            expires_at=now + IDEMPOTENCY_RETENTION,
+        )
+        inserted = await self._idempotency.insert(record)
+        if not inserted:
+            # 并发竞争：同键记录已被另一请求写入。放弃本次创建，重放对方结果
+            self._db.rollback()
+            existing = await self._idempotency.get(owner_id, ROUTE_CREATE_TASK, idempotency_key)
+            if existing is not None and existing.request_hash == digest:
+                return CreatedTask(existing.status_code, existing.response)
+            raise TaskError("IDEMPOTENCY_CONFLICT", "幂等键已用于不同内容", status=409)
+        self._db.commit()
+        return CreatedTask(202, response)
+
+    def _validate_create_body(self, body: dict) -> None:
+        kind = body.get("kind")
+        goal = body.get("goal")
+        if kind not in KINDS:
+            raise TaskError("VALIDATION_ERROR", "kind 不受支持", status=422)
+        if not isinstance(goal, str) or not (1 <= len(goal) <= MAX_GOAL_LENGTH):
+            raise TaskError("VALIDATION_ERROR", "goal 长度须为 1–16000", status=422)
+        if kind == "build" and not body.get("project_id"):
+            raise TaskError("VALIDATION_ERROR", "build 任务必须指定 project_id", status=422)
+        if kind == "learn" and not body.get("material_refs"):
+            raise TaskError("VALIDATION_ERROR", "learn 任务必须提供 material_refs", status=422)
+        limits = body.get("limits") or {}
+        max_steps = limits.get("max_steps")
+        if max_steps is not None and not (1 <= int(max_steps) <= MAX_STEPS_LIMIT):
+            raise TaskError("VALIDATION_ERROR", "max_steps 超过服务端上限", status=422)
+        active_seconds = limits.get("active_seconds")
+        if active_seconds is not None and not (1 <= int(active_seconds) <= MAX_ACTIVE_SECONDS):
+            raise TaskError("VALIDATION_ERROR", "active_seconds 超过服务端上限", status=422)
+
+    def _creation_response(self, task: TaskRecord) -> dict:
+        return {
+            "id": task.id,
+            "status": task.status.value,
+            "version": task.version,
+            "last_seq": task.last_seq,
+            "events_url": f"/api/v1/tasks/{task.id}/events",
+        }
+
+    # -- 命令 --
+
+    async def apply_command(
+        self,
+        *,
+        owner_id: str,
+        task_id: str,
+        command: TaskCommand,
+        expected_version: int,
+        trace_id: str,
+        resolution: str | None = None,
+        evidence: str = "",
+    ) -> CreatedTask:
+        # 锁定任务行后按提交顺序处理（Atlas-02 §3.1）
+        task = await self._tasks.get_for_owner(task_id, owner_id, lock=True)
+        if task is None:
+            raise TaskError("TASK_NOT_FOUND", "任务不存在或不可见", status=404)
+        if task.version != expected_version:
+            raise TaskError(
+                "VERSION_CONFLICT",
+                "任务版本已变化，请以最新版本重试",
+                status=409,
+                details={"current_version": task.version},
+            )
+        target = command_transition(task.status, command, resolution)
+        if target is None:
+            raise TaskError(
+                "TASK_STATE_CONFLICT",
+                "当前状态不允许该命令",
+                status=409,
+                details={"status": task.status.value, "action": command.value},
+            )
+        if command is TaskCommand.RECONCILE and not evidence.strip():
+            raise TaskError("VALIDATION_ERROR", "核查命令必须附证据", status=422)
+
+        if command is TaskCommand.RERUN:
+            child = await self._create_child(task, trace_id)
+            self._db.commit()
+            return CreatedTask(202, self._creation_response(child))
+
+        now = self._clock.now()
+        task.status = target
+        task.version += 1
+        task.updated_at = now
+        await self._tasks.update(task)
+        await self._append_event(
+            task, "task.status", trace_id=trace_id, extra={"action": command.value}
+        )
+        if target in TERMINAL_STATUSES:
+            await self._append_event(
+                task,
+                TERMINAL_EVENT,
+                trace_id=trace_id,
+                extra={"outcome": target.value},
+            )
+        self._db.commit()
+        return CreatedTask(202, self.snapshot(task))
+
+    async def _create_child(self, parent: TaskRecord, trace_id: str) -> TaskRecord:
+        now = self._clock.now()
+        child = TaskRecord(
+            id=str(uuid.uuid4()),
+            owner_id=parent.owner_id,
+            project_id=parent.project_id,
+            kind=parent.kind,
+            goal=parent.goal,
+            status=TaskStatus.QUEUED,
+            version=1,
+            privacy=parent.privacy,
+            priority=parent.priority,
+            available_at=now,
+            parent_id=parent.id,
+            created_at=now,
+            updated_at=now,
+        )
+        await self._tasks.add(child)
+        run = RunRecord(
+            id=str(uuid.uuid4()),
+            task_id=child.id,
+            graph_version="w02-mock",
+            epoch=0,
+            lease_owner="",
+            lease_until=None,
+            attempt=0,
+            remaining_steps=None,
+            created_at=now,
+            updated_at=now,
+        )
+        await self._runs.add(run)
+        await self._append_event(
+            child, "task.created", trace_id=trace_id, extra={"parent_id": parent.id}
+        )
+        return child
+
+    # -- Worker 入口（W02 为模拟实现；真实租约、检查点与恢复是 W03） --
+
+    async def mock_acquire(
+        self,
+        *,
+        owner_id: str,
+        task_id: str,
+        lease_owner: str = "mock-worker",
+        trace_id: str = "",
+    ) -> TaskRecord:
+        task = await self._tasks.get_for_owner(task_id, owner_id, lock=True)
+        if task is None:
+            raise TaskError("TASK_NOT_FOUND", "任务不存在或不可见", status=404)
+        target = internal_transition(task.status, "acquire")
+        if target is None:
+            raise TaskError(
+                "TASK_STATE_CONFLICT",
+                "当前状态不能领取执行",
+                status=409,
+                details={"status": task.status.value},
+            )
+        now = self._clock.now()
+        run = await self._runs.get_active(task_id)
+        if run is None:
+            run = RunRecord(
+                id=str(uuid.uuid4()),
+                task_id=task_id,
+                graph_version="w02-mock",
+                epoch=1,
+                lease_owner=lease_owner,
+                lease_until=None,
+                attempt=1,
+                remaining_steps=None,
+                created_at=now,
+                updated_at=now,
+            )
+            await self._runs.add(run)
+        else:
+            run.epoch += 1
+            run.lease_owner = lease_owner
+            run.attempt += 1
+            run.updated_at = now
+            await self._runs.update(run)
+        task.status = target
+        task.version += 1
+        task.updated_at = now
+        await self._tasks.update(task)
+        await self._append_event(task, "task.status", trace_id=trace_id, extra={"epoch": run.epoch})
+        self._db.commit()
+        return task
+
+    async def mock_complete(
+        self,
+        *,
+        owner_id: str,
+        task_id: str,
+        outcome: TaskStatus,
+        error_code: str | None = None,
+        trace_id: str = "",
+    ) -> TaskRecord:
+        if outcome not in (TaskStatus.SUCCEEDED, TaskStatus.FAILED):
+            raise TaskError("VALIDATION_ERROR", "outcome 须为 SUCCEEDED 或 FAILED", status=422)
+        trigger = "validated" if outcome is TaskStatus.SUCCEEDED else "unrecoverable"
+        task = await self._tasks.get_for_owner(task_id, owner_id, lock=True)
+        if task is None:
+            raise TaskError("TASK_NOT_FOUND", "任务不存在或不可见", status=404)
+        target = internal_transition(task.status, trigger)
+        if target is None:
+            raise TaskError(
+                "TASK_STATE_CONFLICT",
+                "当前状态不能结束运行",
+                status=409,
+                details={"status": task.status.value},
+            )
+        now = self._clock.now()
+        task.status = target
+        task.version += 1
+        task.updated_at = now
+        await self._tasks.update(task)
+        extra = {"outcome": target.value}
+        if error_code:
+            extra["error_code"] = error_code
+        await self._append_event(task, "task.status", trace_id=trace_id, extra=extra)
+        await self._append_event(task, TERMINAL_EVENT, trace_id=trace_id, extra=extra)
+        self._db.commit()
+        return task
+
+    async def emit_step_event(
+        self,
+        *,
+        owner_id: str,
+        task_id: str,
+        event_type: str,
+        trace_id: str = "",
+        extra: dict | None = None,
+    ) -> TaskEventRecord:
+        """step.started / step.finished：不改变状态与版本。"""
+        if event_type not in ("step.started", "step.finished"):
+            raise TaskError("VALIDATION_ERROR", "仅支持 step 事件", status=422)
+        task = await self._tasks.get_for_owner(task_id, owner_id)
+        if task is None:
+            raise TaskError("TASK_NOT_FOUND", "任务不存在或不可见", status=404)
+        record = await self._append_event(task, event_type, trace_id=trace_id, extra=extra)
+        self._db.commit()
+        return record
+
+    # -- 内部 --
+
+    async def _append_event(
+        self,
+        task: TaskRecord,
+        event_type: str,
+        *,
+        trace_id: str,
+        extra: dict | None = None,
+    ) -> TaskEventRecord:
+        seq = await self._events.next_seq(task.id)
+        payload: dict = {
+            "seq": seq,
+            "version": task.version,
+            "status": task.status.value,
+            "trace_id": trace_id,
+        }
+        if extra:
+            payload.update(extra)
+        record = await self._events.append(task.id, seq, event_type, payload, trace_id)
+        task.last_seq = seq
+        return record

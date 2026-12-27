@@ -18,7 +18,9 @@
 | 11 | P3 | git 全局身份未配置 | W00 | 仓库内已设本地身份 ziya-agent；提交记录注明 AI 受托执行 | 已处置 |
 | 12 | P3 | PyPI 官方源本机下载极慢（约 50KB/s），依赖安装超时 | W01 2026-12-27 | 改用清华镜像（UV_DEFAULT_INDEX）重新锁定；uv.lock 现含镜像 URL，其他环境构建镜像时需注意可移植性 | 已处置 |
 | 13 | P3 | starlette 1.x（FastAPI 0.169 搭配）API 变化：get_list→getlist；TestClient httpx 弃用警告 | W01 | W01 已适配；依赖升级时关注上游变化 | 已处置 |
-| 14 | P3 | alembic prepend_sys_path DeprecationWarning（未配置 path_separator） | W01 | 非阻断；随 W02/W03 迁移调整一并配置 | 待处理 |
+| 14 | P3 | alembic prepend_sys_path DeprecationWarning（未配置 path_separator） | W01 | alembic.ini 已加 path_separator = os，警告消除（W02 验证） | 已处置 |
+| 15 | P3 | SSE 仅经 TestClient 流式读取验证，未经真实 HTTP 服务器/反向代理 | W02 2026-12-27 | TestClient 不经过真实套接字与代理缓冲；W13 预发冒烟复测断线重连与心跳穿透 | 待 W13 |
+| 16 | P3 | ci-secret-scan 的 git grep 只扫描已跟踪文件，新增未跟踪文件需手动补扫 | W01 | W01/W02 已手动 grep 补扫（无命中）；提交后自动纳入 | 已处置 |
 
 ## 处置规则
 

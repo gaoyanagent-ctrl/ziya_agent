@@ -1,4 +1,4 @@
-"""仓储实现：atlas.ports.auth 端口的 SQLAlchemy 实现。
+"""仓储实现：atlas.ports.auth 与 atlas.ports.task 端口的 SQLAlchemy 实现。
 
 会话只存令牌摘要；审计只存动作摘要，不存口令、Cookie 或令牌明文。
 """
@@ -8,11 +8,31 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from atlas.adapters.models import AuditRow, AuthAttemptRow, SessionRow, UserRow
+from atlas.adapters.models import (
+    AuditRow,
+    AuthAttemptRow,
+    IdempotencyKeyRow,
+    ProjectRow,
+    RunRow,
+    SessionRow,
+    TaskEventRow,
+    TaskRow,
+    UserRow,
+)
+from atlas.domain.auth import utcnow
+from atlas.domain.task import DEFAULT_PROJECT_NAME, TaskStatus
 from atlas.ports.auth import SessionRecord, UserRecord
+from atlas.ports.task import (
+    IdempotencyRecord,
+    ProjectRecord,
+    RunRecord,
+    TaskEventRecord,
+    TaskRecord,
+)
 
 
 class SqlUserRepository:
@@ -179,3 +199,324 @@ class SqlAuditSink:
             )
         )
         self._db.commit()
+
+
+# ---------------------------------------------------------------------------
+# W02：任务与事件仓储。
+# 事务纪律：本层只 add/flush，不 commit；由 TaskService 统一提交/回滚，
+# 保证「更新状态、递增版本、追加事件」在同一事务内（Atlas-02 §3.1）。
+# ---------------------------------------------------------------------------
+
+
+class SqlProjectRepository:
+    def __init__(self, db: Session):
+        self._db = db
+
+    def _to_record(self, row: ProjectRow) -> ProjectRecord:
+        return ProjectRecord(
+            id=str(row.id),
+            owner_id=str(row.owner_id),
+            name=row.name,
+            privacy=row.privacy,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+    async def get_for_owner(self, project_id: str, owner_id: str) -> ProjectRecord | None:
+        row = self._db.scalar(
+            select(ProjectRow).where(
+                ProjectRow.id == uuid.UUID(project_id),
+                ProjectRow.owner_id == uuid.UUID(owner_id),
+            )
+        )
+        return self._to_record(row) if row is not None else None
+
+    async def ensure_default(self, owner_id: str) -> ProjectRecord:
+        row = self._db.scalar(
+            select(ProjectRow)
+            .where(
+                ProjectRow.owner_id == uuid.UUID(owner_id),
+                ProjectRow.name == DEFAULT_PROJECT_NAME,
+            )
+            .order_by(ProjectRow.created_at.asc())
+            .limit(1)
+        )
+        if row is None:
+            row = ProjectRow(
+                id=uuid.uuid4(),
+                owner_id=uuid.UUID(owner_id),
+                name=DEFAULT_PROJECT_NAME,
+                privacy="private",
+            )
+            self._db.add(row)
+            self._db.flush()
+        return self._to_record(row)
+
+
+class SqlTaskRepository:
+    def __init__(self, db: Session):
+        self._db = db
+
+    def _to_record(self, row: TaskRow) -> TaskRecord:
+        return TaskRecord(
+            id=str(row.id),
+            owner_id=str(row.owner_id),
+            project_id=str(row.project_id),
+            kind=row.kind,
+            goal=row.goal_ref,
+            status=TaskStatus(row.status),
+            version=row.version,
+            privacy=row.privacy,
+            priority=row.priority,
+            available_at=row.available_at,
+            parent_id=str(row.parent_id) if row.parent_id else None,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+    def _apply(self, row: TaskRow, task: TaskRecord) -> None:
+        row.project_id = uuid.UUID(task.project_id)
+        row.kind = task.kind
+        row.goal_ref = task.goal
+        row.status = task.status.value
+        row.version = task.version
+        row.privacy = task.privacy
+        row.priority = task.priority
+        row.available_at = task.available_at
+        row.parent_id = uuid.UUID(task.parent_id) if task.parent_id else None
+        row.updated_at = task.updated_at
+
+    async def add(self, task: TaskRecord) -> None:
+        row = TaskRow(id=uuid.UUID(task.id), owner_id=uuid.UUID(task.owner_id))
+        self._apply(row, task)
+        row.created_at = task.created_at
+        self._db.add(row)
+        self._db.flush()
+
+    async def get_for_owner(
+        self, task_id: str, owner_id: str, *, lock: bool = False
+    ) -> TaskRecord | None:
+        stmt = select(TaskRow).where(
+            TaskRow.id == uuid.UUID(task_id),
+            TaskRow.owner_id == uuid.UUID(owner_id),
+        )
+        if lock:
+            # 锁定任务行后按提交顺序处理（Atlas-02 §3.1）
+            stmt = stmt.with_for_update()
+        row = self._db.scalar(stmt)
+        return self._to_record(row) if row is not None else None
+
+    async def update(self, task: TaskRecord) -> None:
+        row = self._db.get(TaskRow, uuid.UUID(task.id))
+        if row is None:  # 不变量：服务层先取后改
+            raise RuntimeError(f"task not found: {task.id}")
+        self._apply(row, task)
+        self._db.flush()
+
+    async def list_for_owner(
+        self,
+        owner_id: str,
+        *,
+        project_id: str | None,
+        status: TaskStatus | None,
+        after: tuple[datetime, str] | None,
+        limit: int,
+    ) -> tuple[list[TaskRecord], tuple[datetime, str] | None]:
+        stmt = select(TaskRow).where(TaskRow.owner_id == uuid.UUID(owner_id))
+        if project_id:
+            stmt = stmt.where(TaskRow.project_id == uuid.UUID(project_id))
+        if status is not None:
+            stmt = stmt.where(TaskRow.status == status.value)
+        if after is not None:
+            after_time, after_id = after
+            stmt = stmt.where(
+                or_(
+                    TaskRow.created_at < after_time,
+                    and_(TaskRow.created_at == after_time, TaskRow.id < uuid.UUID(after_id)),
+                )
+            )
+        stmt = stmt.order_by(TaskRow.created_at.desc(), TaskRow.id.desc()).limit(limit + 1)
+        rows = list(self._db.scalars(stmt))
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        next_cursor: tuple[datetime, str] | None = None
+        if has_more and rows:
+            last = rows[-1]
+            next_cursor = (last.created_at, str(last.id))
+        return [self._to_record(r) for r in rows], next_cursor
+
+    async def list_queued(self, limit: int) -> list[TaskRecord]:
+        # 模拟 Worker / W03 调度入口；真实租约领取在 W03 用 FOR UPDATE SKIP LOCKED
+        stmt = (
+            select(TaskRow)
+            .where(TaskRow.status == TaskStatus.QUEUED.value)
+            .order_by(TaskRow.priority.desc(), TaskRow.available_at.asc(), TaskRow.id.asc())
+            .limit(limit)
+        )
+        return [self._to_record(r) for r in self._db.scalars(stmt)]
+
+
+class SqlTaskEventRepository:
+    def __init__(self, db: Session):
+        self._db = db
+
+    def _to_record(self, row: TaskEventRow) -> TaskEventRecord:
+        return TaskEventRecord(
+            task_id=str(row.task_id),
+            seq=row.seq,
+            type=row.event_type,
+            payload=row.payload,
+            trace_id=row.trace_id,
+            created_at=row.created_at,
+        )
+
+    async def next_seq(self, task_id: str) -> int:
+        value = self._db.scalar(
+            select(func.coalesce(func.max(TaskEventRow.seq), 0)).where(
+                TaskEventRow.task_id == uuid.UUID(task_id)
+            )
+        )
+        return int(value or 0) + 1
+
+    async def append(
+        self, task_id: str, seq: int, event_type: str, payload: dict, trace_id: str
+    ) -> TaskEventRecord:
+        row = TaskEventRow(
+            id=uuid.uuid4(),
+            task_id=uuid.UUID(task_id),
+            seq=seq,
+            event_type=event_type,
+            payload=payload,
+            trace_id=trace_id,
+            created_at=utcnow(),
+        )
+        self._db.add(row)
+        self._db.flush()
+        return self._to_record(row)
+
+    async def list_after(
+        self, task_id: str, after_seq: int, limit: int = 500
+    ) -> list[TaskEventRecord]:
+        stmt = (
+            select(TaskEventRow)
+            .where(
+                TaskEventRow.task_id == uuid.UUID(task_id),
+                TaskEventRow.seq > after_seq,
+            )
+            .order_by(TaskEventRow.seq.asc())
+            .limit(limit)
+        )
+        return [self._to_record(r) for r in self._db.scalars(stmt)]
+
+    async def latest_seq(self, task_id: str) -> int:
+        value = self._db.scalar(
+            select(func.coalesce(func.max(TaskEventRow.seq), 0)).where(
+                TaskEventRow.task_id == uuid.UUID(task_id)
+            )
+        )
+        return int(value or 0)
+
+
+class SqlIdempotencyRepository:
+    def __init__(self, db: Session):
+        self._db = db
+
+    async def get(self, owner_id: str, route: str, key: str) -> IdempotencyRecord | None:
+        row = self._db.scalar(
+            select(IdempotencyKeyRow).where(
+                IdempotencyKeyRow.owner_id == uuid.UUID(owner_id),
+                IdempotencyKeyRow.route == route,
+                IdempotencyKeyRow.key == key,
+            )
+        )
+        if row is None:
+            return None
+        return IdempotencyRecord(
+            owner_id=str(row.owner_id),
+            route=row.route,
+            key=row.key,
+            request_hash=row.request_hash,
+            status_code=row.status_code,
+            response=row.response,
+            expires_at=row.expires_at,
+        )
+
+    async def insert(self, record: IdempotencyRecord) -> bool:
+        row = IdempotencyKeyRow(
+            id=uuid.uuid4(),
+            owner_id=uuid.UUID(record.owner_id),
+            route=record.route,
+            key=record.key,
+            request_hash=record.request_hash,
+            status_code=record.status_code,
+            response=record.response,
+            expires_at=record.expires_at,
+        )
+        try:
+            # 保存点隔离唯一约束冲突，不污染外层事务
+            with self._db.begin_nested():
+                self._db.add(row)
+                self._db.flush()
+            return True
+        except IntegrityError:
+            return False
+
+
+class SqlRunRepository:
+    def __init__(self, db: Session):
+        self._db = db
+
+    def _to_record(self, row: RunRow) -> RunRecord:
+        return RunRecord(
+            id=str(row.id),
+            task_id=str(row.task_id),
+            graph_version=row.graph_version,
+            epoch=row.epoch,
+            lease_owner=row.lease_owner,
+            lease_until=row.lease_until,
+            attempt=row.attempt,
+            remaining_steps=row.remaining_steps,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            checkpoint_ref=row.checkpoint_ref,
+        )
+
+    async def add(self, run: RunRecord) -> None:
+        row = RunRow(
+            id=uuid.UUID(run.id),
+            task_id=uuid.UUID(run.task_id),
+            graph_version=run.graph_version,
+            epoch=run.epoch,
+            lease_owner=run.lease_owner,
+            lease_until=run.lease_until,
+            attempt=run.attempt,
+            remaining_steps=run.remaining_steps,
+            checkpoint_ref=run.checkpoint_ref,
+        )
+        row.created_at = run.created_at
+        self._db.add(row)
+        self._db.flush()
+
+    async def get_active(self, task_id: str) -> RunRecord | None:
+        # W02 约定每任务至多一个运行；「活动运行部分唯一」随 W03 租约落地
+        row = self._db.scalar(
+            select(RunRow)
+            .where(RunRow.task_id == uuid.UUID(task_id))
+            .order_by(RunRow.epoch.desc())
+            .limit(1)
+        )
+        return self._to_record(row) if row is not None else None
+
+    async def update(self, run: RunRecord) -> None:
+        row = self._db.get(RunRow, uuid.UUID(run.id))
+        if row is None:  # 不变量：服务层先取后改
+            raise RuntimeError(f"run not found: {run.id}")
+        row.graph_version = run.graph_version
+        row.epoch = run.epoch
+        row.lease_owner = run.lease_owner
+        row.lease_until = run.lease_until
+        row.checkpoint_ref = run.checkpoint_ref
+        row.attempt = run.attempt
+        row.remaining_steps = run.remaining_steps
+        row.updated_at = run.updated_at
+        self._db.flush()
