@@ -1,0 +1,101 @@
+"""FastAPI 依赖：请求作用域的 DB 会话、认证服务、当前会话与 CSRF 守卫。"""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from dataclasses import dataclass
+
+from fastapi import Depends, Request
+from sqlalchemy.orm import Session as DbSession
+
+from apps.api.config import Settings
+from apps.api.errors import ApiError
+from apps.api.security import csrf_token_matches, is_same_origin, read_session_token
+from atlas.adapters.repositories import (
+    SqlAuditSink,
+    SqlLoginAttemptRepository,
+    SqlSessionRepository,
+    SqlUserRepository,
+)
+from atlas.application.auth import AuthError, AuthService
+from atlas.domain.auth import SessionPolicy
+from atlas.ports.auth import SessionRecord
+
+
+@dataclass
+class RequestScope:
+    settings: Settings
+    db: DbSession
+    auth: AuthService
+    trace_id: str
+
+
+def build_policy(settings: Settings) -> SessionPolicy:
+    return SessionPolicy(
+        idle_seconds=settings.session_idle_seconds,
+        absolute_seconds=settings.session_absolute_seconds,
+        reauth_window_seconds=settings.reauth_window_seconds,
+        max_login_failures=settings.rate_limit_max_failures,
+        failure_window_seconds=settings.rate_limit_window_seconds,
+    )
+
+
+def get_scope(request: Request) -> Generator[RequestScope, None, None]:
+    state = request.app.state
+    db: DbSession = state.session_factory()
+    try:
+        auth = AuthService(
+            users=SqlUserRepository(db),
+            sessions=SqlSessionRepository(db),
+            attempts=SqlLoginAttemptRepository(db),
+            audit=SqlAuditSink(db),
+            hasher=state.hasher,
+            clock=state.clock,
+            policy=build_policy(state.settings),
+        )
+        yield RequestScope(
+            settings=state.settings,
+            db=db,
+            auth=auth,
+            trace_id=getattr(request.state, "trace_id", ""),
+        )
+    finally:
+        db.close()
+
+
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _map_auth_error(exc: AuthError) -> ApiError:
+    return ApiError(exc.status, exc.code, exc.message, retryable=exc.retryable, details=exc.details)
+
+
+async def current_session(
+    request: Request, scope: RequestScope = Depends(get_scope)
+) -> SessionRecord:
+    """认证依赖：Cookie 令牌 → 会话记录。无效/过期/已撤销一律 401。"""
+    token = read_session_token(request)
+    if not token:
+        raise ApiError(401, "UNAUTHENTICATED", "未登录或会话已失效")
+    try:
+        record = await scope.auth.authenticate(token, trace_id=scope.trace_id)
+    except AuthError as exc:
+        raise _map_auth_error(exc) from exc
+    await scope.auth.touch_if_stale(record)
+    return record
+
+
+async def csrf_guard(request: Request, scope: RequestScope = Depends(get_scope)) -> SessionRecord:
+    """写请求守卫：同源 + CSRF 令牌（与会话绑定摘要一致）。"""
+    record = await current_session(request, scope)
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return record
+    if not is_same_origin(request, scope.settings.public_origin):
+        raise ApiError(403, "ORIGIN_MISMATCH", "跨源请求被拒绝")
+    if not csrf_token_matches(request, record.csrf_hash):
+        raise ApiError(403, "CSRF_FAILED", "CSRF 校验失败")
+    return record

@@ -1,0 +1,158 @@
+"""FastAPI 应用入口（apps/api）。
+
+职责：JSON 日志、trace_id 中间件、契约异常处理、应用状态装配
+（DB 会话工厂、口令哈希器、时钟、配置）。
+日志纪律：绝不记录请求体、Cookie、口令或令牌。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+import time
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from apps.api.config import Settings
+from apps.api.errors import ApiError
+from apps.api.routers import health, sessions
+from atlas.adapters.clock import SystemClock
+from atlas.adapters.db import make_engine, make_session_factory
+from atlas.adapters.hashing import Argon2PasswordHasher
+
+
+class JsonFormatter(logging.Formatter):
+    """单行 JSON 日志；trace_id 仅通过 extra 传入，绝不读取请求体。"""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        trace_id = getattr(record, "trace_id", None)
+        if trace_id:
+            payload["trace_id"] = trace_id
+        return json.dumps(payload, ensure_ascii=False)
+
+
+_logging_configured = False
+
+
+def setup_logging(level: str = "INFO") -> None:
+    """幂等日志初始化：重复调用不叠加 handler（测试多 app 场景）。"""
+    global _logging_configured
+    if _logging_configured:
+        return
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JsonFormatter())
+    root = logging.getLogger()
+    root.handlers = [handler]
+    root.setLevel(level.upper())
+    _logging_configured = True
+
+
+class TraceMiddleware(BaseHTTPMiddleware):
+    """为每个请求分配 trace_id（可复用入站 x-trace-id），记录脱敏访问日志。"""
+
+    async def dispatch(self, request: Request, call_next):
+        trace_id = request.headers.get("x-trace-id") or uuid.uuid4().hex
+        request.state.trace_id = trace_id
+        started = time.perf_counter()
+        response = await call_next(request)
+        response.headers["x-trace-id"] = trace_id
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logging.getLogger("atlas.access").info(
+            "%s %s -> %d (%.1fms)",
+            request.method,
+            request.url.path,
+            response.status_code,
+            elapsed_ms,
+            extra={"trace_id": trace_id},
+        )
+        return response
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
+        trace_id = getattr(request.state, "trace_id", "")
+        return JSONResponse(
+            status_code=exc.status,
+            content=exc.body(trace_id),
+            headers=exc.headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # 契约：422；绝不回显请求输入（可能含口令等敏感字段），只给出位置与类型
+        trace_id = getattr(request.state, "trace_id", "")
+        body: dict[str, object] = {
+            "code": "VALIDATION_ERROR",
+            "message": "请求参数校验失败",
+            "trace_id": trace_id,
+            "retryable": False,
+            "details": {
+                "errors": [
+                    {"loc": list(err.get("loc", [])), "type": err.get("type", "")}
+                    for err in exc.errors()
+                ]
+            },
+        }
+        return JSONResponse(status_code=422, content=body)
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
+        trace_id = getattr(request.state, "trace_id", "")
+        logging.getLogger("atlas.error").exception(
+            "未处理异常", exc_info=exc, extra={"trace_id": trace_id}
+        )
+        body: dict[str, object] = {
+            "code": "INTERNAL_ERROR",
+            "message": "内部服务错误",
+            "trace_id": trace_id,
+            "retryable": False,
+            "details": {},
+        }
+        return JSONResponse(status_code=500, content=body)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # W03 起在此管理引擎 dispose 等生命周期资源
+        yield
+
+    app = FastAPI(title="Atlas API", version="0.1.0", lifespan=lifespan)
+    engine = make_engine(settings.database_url)
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.session_factory = make_session_factory(engine)
+    app.state.hasher = Argon2PasswordHasher()
+    app.state.clock = SystemClock()
+
+    setup_logging(settings.log_level)
+    app.add_middleware(TraceMiddleware)
+    register_exception_handlers(app)
+
+    app.include_router(sessions.router)
+    app.include_router(health.probe_router)
+    app.include_router(health.router)
+    return app
+
+
+# 模块级应用：供 uvicorn apps.api.main:app 与容器镜像使用；
+# 测试通过 create_app(Settings(...)) 构造独立实例，不受此默认配置影响。
+app = create_app()
