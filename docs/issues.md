@@ -16,6 +16,9 @@
 | 9 | P3 | TypeScript 7 / Vite 8 为新主版本 | W00 探测 | W12 搭建时验证组合兼容性，不兼容则回退并记录 | 待 W12 |
 | 10 | P2 | 手机访问网络路径未定（局域网/穿透） | W00 | 需用户确认；不影响本地开发 | 待用户确认 |
 | 11 | P3 | git 全局身份未配置 | W00 | 仓库内已设本地身份 ziya-agent；提交记录注明 AI 受托执行 | 已处置 |
+| 12 | P3 | PyPI 官方源本机下载极慢（约 50KB/s），依赖安装超时 | W01 2026-12-27 | 改用清华镜像（UV_DEFAULT_INDEX）重新锁定；uv.lock 现含镜像 URL，其他环境构建镜像时需注意可移植性 | 已处置 |
+| 13 | P3 | starlette 1.x（FastAPI 0.169 搭配）API 变化：get_list→getlist；TestClient httpx 弃用警告 | W01 | W01 已适配；依赖升级时关注上游变化 | 已处置 |
+| 14 | P3 | alembic prepend_sys_path DeprecationWarning（未配置 path_separator） | W01 | 非阻断；随 W02/W03 迁移调整一并配置 | 待处理 |
 
 ## 处置规则
 
