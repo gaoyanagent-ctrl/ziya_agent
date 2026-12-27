@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Node / 前端
+node_modules/
+dist/
+.turbo/
+*.tsbuildinfo
+
+# 环境与密钥（禁止提交）
+.env
+.env.*
+!.env.example
+*.key
+secrets/
+
+# 运行期产物
+var/
+logs/
+*.sqlite
+*.sqlite3
+
+# 评测与测试结果输出（夹具源文件保留）
+evals/results/
+tests/.artifacts/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
