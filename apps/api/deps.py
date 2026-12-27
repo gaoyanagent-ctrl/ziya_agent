@@ -13,11 +13,17 @@ from apps.api.errors import ApiError
 from apps.api.security import csrf_token_matches, is_same_origin, read_session_token
 from atlas.adapters.repositories import (
     SqlAuditSink,
+    SqlIdempotencyRepository,
     SqlLoginAttemptRepository,
+    SqlProjectRepository,
+    SqlRunRepository,
     SqlSessionRepository,
+    SqlTaskEventRepository,
+    SqlTaskRepository,
     SqlUserRepository,
 )
 from atlas.application.auth import AuthError, AuthService
+from atlas.application.task import TaskService
 from atlas.domain.auth import SessionPolicy
 from atlas.ports.auth import SessionRecord
 
@@ -27,6 +33,7 @@ class RequestScope:
     settings: Settings
     db: DbSession
     auth: AuthService
+    tasks: TaskService
     trace_id: str
 
 
@@ -53,10 +60,20 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             clock=state.clock,
             policy=build_policy(state.settings),
         )
+        task_service = TaskService(
+            tasks=SqlTaskRepository(db),
+            events=SqlTaskEventRepository(db),
+            idempotency=SqlIdempotencyRepository(db),
+            projects=SqlProjectRepository(db),
+            runs=SqlRunRepository(db),
+            clock=state.clock,
+            db=db,
+        )
         yield RequestScope(
             settings=state.settings,
             db=db,
             auth=auth,
+            tasks=task_service,
             trace_id=getattr(request.state, "trace_id", ""),
         )
     finally:

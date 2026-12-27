@@ -1,0 +1,41 @@
+Atlas W02 · SSE 事件流样例（GET /api/v1/tasks/{id}/events）
+
+请求：
+    GET /api/v1/tasks/22222222-2222-4222-8222-222222222222/events HTTP/1.1
+    Accept: text/event-stream
+    Last-Event-ID: 7            （可选；与查询参数 after 取较大者）
+
+响应头：
+    content-type: text/event-stream; charset=utf-8
+    cache-control: no-store
+    x-accel-buffering: no       （代理不缓冲；反向代理超时必须大于 15 秒心跳）
+
+事件帧（id 为任务内 seq，先补历史再按序读取）：
+
+id: 8
+event: task.status
+data: {"seq":8,"version":4,"status":"WAITING_APPROVAL","trace_id":"demo-01"}
+
+id: 9
+event: step.finished
+data: {"seq":9,"version":4,"status":"RUNNING","trace_id":"demo-01","step_id":"step-2","step_index":2}
+
+终态后追加：
+
+id: 12
+event: task.finished
+data: {"seq":12,"version":6,"status":"SUCCEEDED","trace_id":"demo-01","outcome":"SUCCEEDED"}
+
+心跳（空闲 15 秒）：
+
+: heartbeat
+
+关闭语义：
+- 任务进入终态且事件全部送完后，服务端关闭流；
+- 客户端断开重连时以 Last-Event-ID/after 补取，不重复已收事件；
+- 游标早于保留期的 reset 分支：事件修剪未实现（W13），当前不可达（ADR-0002 第 6 条）。
+
+事件类型：task.created、task.status、step.started、step.finished、
+approval.requested、input.requested、artifact.ready、task.finished。
+W02 实际产生：task.created、task.status、step.*、task.finished；
+approval.requested / input.requested / artifact.ready 随 W05/W10 落地。

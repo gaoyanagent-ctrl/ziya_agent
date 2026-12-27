@@ -26,8 +26,7 @@ test-integration: postgres-up
 	$(UV) run pytest -m integration -q
 
 contract-check:
-	@echo "contract-check: 未落地 —— W02 发布 OpenAPI 快照与生成客户端检查后实现" >&2
-	@exit 1
+	$(UV) run python scripts/dump_openapi.py --check
 
 test-e2e:
 	@echo "test-e2e: 未落地 —— W12 Playwright 落地后实现" >&2
@@ -45,6 +44,6 @@ backup-verify:
 	@echo "backup-verify: 未落地 —— W13 备份策略落地后实现" >&2
 	@exit 1
 
-ci: lint typecheck test-unit test-integration
+ci: lint typecheck test-unit test-integration contract-check
 	bash scripts/ci-secret-scan.sh
-	@echo "CI 本地序列通过（契约/端到端门禁待 W02/W12 落地）"
+	@echo "CI 本地序列通过（端到端/评测/冒烟/备份门禁待 W12/W13 落地）"

@@ -22,7 +22,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from apps.api.config import Settings
 from apps.api.errors import ApiError
-from apps.api.routers import health, sessions
+from apps.api.routers import health, sessions, tasks
 from atlas.adapters.clock import SystemClock
 from atlas.adapters.db import make_engine, make_session_factory
 from atlas.adapters.hashing import Argon2PasswordHasher
@@ -148,6 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(app)
 
     app.include_router(sessions.router)
+    app.include_router(tasks.router)
     app.include_router(health.probe_router)
     app.include_router(health.router)
     return app
