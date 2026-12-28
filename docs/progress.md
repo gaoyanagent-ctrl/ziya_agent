@@ -1,7 +1,7 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** S1 完成 → S2 进行中：W05 策略审批、W03 持久化执行已完成（2026-12-28），下一步 W04 模型网关 / W07 工具技能。
+**当前阶段** S1 完成 → S2 进行中：W05 策略审批、W03 持久化执行、W04 模型网关已完成（2026-12-28），下一步 W07 工具技能。
 
 ## 阶段状态
 
@@ -9,7 +9,7 @@
 |---|---|---|
 | S0 可行性 | W00 环境核查与基线 | ✅ 完成（2026-12-27） |
 | S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ✅ 完成（W01/W02 2026-12-27；W10/W12 骨架/W13 起步 2026-12-28） |
-| S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | ⏳ 进行中（W05 ✅ 2026-12-28；W03 ✅ 2026-12-28） |
+| S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | ⏳ 进行中（W05 ✅ 2026-12-28；W03 ✅ 2026-12-28；W04 ✅ 2026-12-28） |
 | S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 未开始 |
 | S4 用户工作流 | W12 完整、W14 学习助手 | 未开始 |
 | S5 交付 | W13 汇总、W15 发布验收 | 未开始 |
@@ -26,7 +26,7 @@
 | W13 | 运维与评测 | W01 起步 | 🔄 CI 起步完成 | 验收记录 docs/acceptance/W13-ci-start.md；.github/workflows/ci.yml 已入库；全量与 AT13 随 S5 汇总阶段 |
 | W05 | 策略与审批 | W02 | ✅ 完成 | 验收记录 docs/acceptance/W05-AT05.md；ADR-0005；提交 a7506b7；PolicyPort 已冻结（W04/W07 前置就绪） |
 | W03 | 持久化执行 | W02 | ✅ 完成 | 验收记录 docs/acceptance/W03-AT03.md；ADR-0006；故障注入脚本 18/18；issue #20/#21 已修复 |
-| W04 | 模型网关 | W01、W05 端口 | 待开始 | Spark 已探测通过，见 environment.md |
+| W04 | 模型网关 | W01、W05 端口 | ✅ 完成 | 验收记录 docs/acceptance/W04-AT04.md；ADR-0007；能力探测报告 + 路由日志样例；Spark 四项真实通过 |
 | W07 | 工具与技能 | W05、W10 | 待开始 | |
 | W11 | 调度与通知 | W02、W05 | 待开始 | |
 | W06 | 知识与记忆 | W04、W05、W10 | 待开始 | 拾页写路径未验证，需专用令牌 |
@@ -195,8 +195,40 @@ mock worker --with-approval 演示链路，契约快照与 schema.d.ts 更新，
 **回归**：make ci 全绿（单元 245 / 集成 63 / web 13 项 / contract-check / 密钥扫描）；
 证据：docs/acceptance/evidence/2026-12-28-W03-regression.log。
 
+## W04 阶段报告（2026-12-28）
+
+**交付物**：模型网关领域层（atlas/domain/model_gateway.py：请求/结果契约、上下文预算纯函数、
+数据边界硬过滤、三模式路由决策、用量映射、路由日志），端口层（atlas/ports/model_gateway.py：
+ModelPort/ProviderAdapter/UsageSink/ProviderRegistry），适配器层（OpenAI 兼容协议适配器 +
+HTTP 模拟器故障注入与出口监听 + 受信注册表 deploy/model-providers.json + JSONL 用量汇），
+应用层路由网关（atlas/application/model_gateway.py：三模式路由、PolicyPort 出站评估、
+上下文预算、指数退避与格式修正语义、工具提案双通道、流式），
+能力探测脚本（scripts/probe_model_capabilities.py）与探测报告（docs/examples/w04-capability-probe-report.md），
+路由日志样例（docs/examples/w04-routing-log.jsonl，5 条），
+单元 47 项（领域 20 + 路由 21 + 契约 6）+ 集成 5 项（AT04）+ 真实契约/集成门控项，
+验收记录 W04-AT04.md，ADR-0007。
+
+**结论**：
+1. AT04 全部操作与通过条件验证：私密请求商业及搜索出口为零（模拟器出口监听 + 路由日志
+   egress_target 审计）；公开回退仅使用获准目标（TARGET_NOT_AUTHORIZED 硬拒绝）；
+   429 指数退避且按次数停止；错误 JSON 修正最多一次后停止；缺价显示未知；
+   真实 Spark 经完整网关链路完成可核查调用（4.3s，usage 可核查）。
+2. 安全边界不降级：出站必经 PolicyPort（W05 冻结）；secret 入口拒绝；personal/confidential
+   永不路由到云；云出站 L3 精确预授权按（模型×目标）绑定；allowed_targets 空集默认拒绝。
+   策略表经 ADR-0007 扩展（POLICY_VERSION w05-1→w04-1，递增时无待审批，无实际失效影响）。
+3. 推理模型特性落地（issue #4）：输出预算保留 30%（最低 256 token）覆盖思维链；
+   max_tokens 不足（finish_reason=length）与格式错误区分处理，前者提示提高预算。
+4. 诚实标记：商业云与搜索出口为 HTTP 模拟器（issue #7，无获准商业 API）；上下文上限与
+   限流行为未压测（issue #3）；视觉未探测；网关挂接工作图与模型出站审批消费随后续工单。
+
+**回归**：make ci 全绿（单元 292 / 集成 68 / web 13 项 / contract-check / 密钥扫描）；
+证据：docs/acceptance/evidence/2026-12-28-W04-regression.log。
+
 ## 更新日志
 
+- 2026-12-28：W04 模型网关完成（M04，AT04 代码级验收通过，真实 Spark 四项能力探测通过、
+  经网关链路可核查调用），feat/W04-model-gateway 合并回 main；ADR-0007 冻结（策略表扩展经
+  ADR 程序、出站必经 PolicyPort、三模式与预算口径）；下一步 W07 工具技能。
 - 2026-12-28：W03 持久化执行完成（M03，AT03 代码级验收通过，故障注入脚本真实子进程 18/18），
   feat/W03-persistent-execution 合并回 main；ADR-0006 冻结（租约 fencing/中断语义/槽位租约）；
   issue #20（Worker 图注册缺失）与 #21（事务纪律泄漏）已修复；下一步 W04 模型网关 / W07 工具技能。

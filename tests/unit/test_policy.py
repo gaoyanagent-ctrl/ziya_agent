@@ -11,6 +11,7 @@ import pytest
 
 from atlas.domain.policy import (
     APPROVAL_TTL,
+    POLICY_VERSION,
     ActionEffect,
     ActionProposal,
     ApprovalState,
@@ -111,7 +112,7 @@ def test_l3_preauthorized_exact_match():
         params=prop.params,
         target=prop.target,
         content_checksum=prop.content_checksum,
-        policy_version="w05-1",
+        policy_version=POLICY_VERSION,
         risk=RiskLevel.L3,
         data_level=prop.data_level,
         effect=prop.effect,
@@ -207,7 +208,7 @@ def digest_kwargs(**overrides):
         params={"body": "draft-1"},
         target="https://example.invalid/submit",
         content_checksum="a" * 64,
-        policy_version="w05-1",
+        policy_version=POLICY_VERSION,
         risk=RiskLevel.L4,
         data_level=DataLevel.PERSONAL,
         effect=ActionEffect.EXTERNAL_SEND,
