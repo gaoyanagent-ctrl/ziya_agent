@@ -35,6 +35,6 @@ describe('ChatPage', () => {
     await waitFor(() => {
       expect(screen.getByText(/模型服务/)).toBeInTheDocument();
     });
-    expect(screen.getByText(/多轮对话式后端待后续工单接入/)).toBeInTheDocument();
+    expect(screen.getByText(/多轮记忆与流式输出待后续批次/)).toBeInTheDocument();
   });
 });

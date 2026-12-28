@@ -19,7 +19,9 @@ import contextlib
 import os
 import socket
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -60,6 +62,8 @@ from atlas.domain.policy import (
 )
 from atlas.domain.task import TaskStatus
 from atlas.graphs import registry
+from atlas.graphs.chat import CHAT_GRAPH_VERSION
+from atlas.graphs.chat import register_default as register_chat_default
 from atlas.graphs.checkpoints import make_checkpointer
 from atlas.graphs.graph import register_default
 from atlas.graphs.limits import DEFAULT_LIMITS, Limits
@@ -78,9 +82,14 @@ from atlas.ports.execution import LeaseClaim
 #: Worker 独立进程：显式注册默认图版本（否则注册表为空，任务将诚实失败
 #: GRAPH_VERSION_UNSUPPORTED）。导入 graph 模块即触发注册，此处显式调用保证幂等。
 register_default()
+register_chat_default()
 
 #: W03 假工具提案版本（真实工具版本治理随 W07）
 FAKE_TOOL_VERSION = "w03-fake-1"
+
+
+#: chat 网关装配工厂：(db 会话, owner_id) → ModelGateway | None（W17；测试注入替身）
+ChatGatewayFactory = Callable[[Session, str], Awaitable[Any]]
 
 
 @dataclass
@@ -106,8 +115,14 @@ class AtlasWorker:
         clock: Clock | None = None,
         config: WorkerConfig | None = None,
         limits: Limits = DEFAULT_LIMITS,
+        chat_gateway_factory: ChatGatewayFactory | None = None,
+        providers_config: str = "deploy/model-providers.json",
+        routing_log_path: str = "var/model-routing-log.jsonl",
     ):
         self._factory = factory
+        self._chat_gateway_factory = chat_gateway_factory
+        self._providers_config = providers_config
+        self._routing_log_path = routing_log_path
         self._database_url = database_url
         self._clock = clock or SystemClock()
         self._config = config or WorkerConfig()
@@ -133,6 +148,43 @@ class AtlasWorker:
             clock=self._clock,
             db=db,
         )
+
+    async def _assemble_chat_gateway(self, db: Session, owner_id: str):
+        """W17：按任务属主装配对话网关（W16 DB 为准，空则受信 JSON 引导兜底）。
+
+        返回 (gateway | None, 获准出站域名集合)。密钥只经文件路径读取；
+        用量/路由记录进 FileJsonlUsageSink（路由日志供模型页展示）。
+        """
+        from atlas.adapters.model_config.repository import SqlModelProviderRepository
+        from atlas.adapters.model_gateway.factory import build_adapter
+        from atlas.adapters.model_gateway.registry import load_registry
+        from atlas.adapters.model_gateway.usage_sink import FileJsonlUsageSink
+        from atlas.application.model_config import ModelConfigService
+        from atlas.application.model_gateway import ModelGateway
+        from atlas.ports.policy import DefaultPolicy
+
+        if self._chat_gateway_factory is not None:
+            return await self._chat_gateway_factory(db, owner_id)
+
+        try:
+            records = await SqlModelProviderRepository(db).list_for_owner(owner_id)
+            if records:
+                specs = ModelConfigService.provider_specs(None, records)  # type: ignore[arg-type]
+            else:
+                specs = load_registry(self._providers_config)
+        except (OSError, ValueError):
+            return None, frozenset()
+        usable = [spec for spec in specs if spec.available]
+        if not usable:
+            return None, frozenset()
+        adapters = {spec.provider_id: build_adapter(spec) for spec in usable}
+        gateway = ModelGateway(
+            specs=usable,
+            adapters=adapters,
+            policy=DefaultPolicy(),
+            usage_sink=FileJsonlUsageSink(self._routing_log_path),
+        )
+        return gateway, frozenset(spec.domain for spec in usable)
 
     async def run_forever(self) -> int:
         processed = 0
@@ -162,6 +214,7 @@ class AtlasWorker:
                 self._config.worker_id,
                 lease_seconds=self._config.lease_seconds,
                 graph_version=GRAPH_VERSION,
+                kind_graph_versions={"chat": CHAT_GRAPH_VERSION},
             )
         finally:
             db.close()
@@ -349,6 +402,10 @@ class AtlasWorker:
             execute_approved=execute_approved,
         )
 
+        chat_gateway, chat_allowed = await self._assemble_chat_gateway(db, str(claim.task.owner_id))
+        runtime.chat_gateway = chat_gateway
+        runtime.chat_allowed_targets = chat_allowed
+
         builder_fn = registry.get_builder(claim.run.graph_version)
         if builder_fn is None:
             # 旧图兼容：未注册版本不做未受测迁移，诚实失败
@@ -371,22 +428,35 @@ class AtlasWorker:
         try:
             state_snapshot = await graph.aget_state(config)
             if not state_snapshot.values:
-                initial = {
-                    "task_id": claim.task.id,
-                    "run_id": claim.run.id,
-                    "graph_version": claim.run.graph_version,
-                    "owner_id": claim.task.owner_id,
-                    "project_id": claim.task.project_id,
-                    "kind": claim.task.kind,
-                    "goal": claim.task.goal,
-                    "policy_version": POLICY_VERSION,
-                    "plan": derive_plan(claim.task.goal, claim.task.kind),
-                    "cursor": 0,
-                    "context_refs": [],
-                    "tool_result_refs": [],
-                    "errors": [],
-                    "deadline": time.time() + self._limits.max_active_seconds,
-                }
+                if claim.run.graph_version == CHAT_GRAPH_VERSION:
+                    initial = {
+                        "task_id": claim.task.id,
+                        "run_id": claim.run.id,
+                        "graph_version": claim.run.graph_version,
+                        "owner_id": claim.task.owner_id,
+                        "kind": claim.task.kind,
+                        "goal": claim.task.goal,
+                        "privacy": claim.task.privacy,
+                        "errors": [],
+                        "deadline": time.time() + self._limits.max_active_seconds,
+                    }
+                else:
+                    initial = {
+                        "task_id": claim.task.id,
+                        "run_id": claim.run.id,
+                        "graph_version": claim.run.graph_version,
+                        "owner_id": claim.task.owner_id,
+                        "project_id": claim.task.project_id,
+                        "kind": claim.task.kind,
+                        "goal": claim.task.goal,
+                        "policy_version": POLICY_VERSION,
+                        "plan": derive_plan(claim.task.goal, claim.task.kind),
+                        "cursor": 0,
+                        "context_refs": [],
+                        "tool_result_refs": [],
+                        "errors": [],
+                        "deadline": time.time() + self._limits.max_active_seconds,
+                    }
                 final = await graph.ainvoke(initial, config)
             else:
                 # 恢复：刷新活跃时间预算（等待人工不占活跃时间，§3.2 第 5 条）。
@@ -569,6 +639,8 @@ def build_worker(
         factory=factory,
         database_url=settings.database_url,
         config=config,
+        providers_config=settings.model_providers_config,
+        routing_log_path=settings.model_routing_log_path,
     )
     return worker
 

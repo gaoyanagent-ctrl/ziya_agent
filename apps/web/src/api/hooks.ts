@@ -112,6 +112,7 @@ export function useExport(projectId: string) {
 const SSE_EVENT_TYPES = [
   "task.created",
   "task.status",
+  "step", // W17：Worker 步骤事件（对话回答经此实时回写）
   "step.started",
   "step.finished",
   "approval.requested",

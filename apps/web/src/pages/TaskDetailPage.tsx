@@ -128,6 +128,11 @@ export function TaskDetailPage() {
               <span className="muted">
                 {typeof event.data['status'] === 'string' ? event.data['status'] : ''}
               </span>
+              {typeof event.data['answer'] === 'string' ? (
+                <div className="answer" style={{ marginTop: 6, whiteSpace: 'pre-wrap' }}>
+                  {event.data['answer']}
+                </div>
+              ) : null}
             </li>
           ))}
           {events.length === 0 ? <li className="muted">暂无事件</li> : null}

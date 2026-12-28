@@ -53,6 +53,24 @@ describe("TaskDetailPage", () => {
     });
   });
 
+  it("渲染对话回答事件（W17 answer 字段）", async () => {
+    renderPage(<TaskDetailPage />, "/tasks/abc", "/tasks/:taskId");
+    await waitFor(() => {
+      expect(TestEventSource.instances.length).toBeGreaterThan(0);
+    });
+    const source = TestEventSource.instances[TestEventSource.instances.length - 1];
+    source.emit("step", {
+      seq: 3,
+      status: "RUNNING",
+      step_id: "chat-answer",
+      answer: "你好，我是 ziya。",
+      provider: "spark",
+    });
+    await waitFor(() => {
+      expect(screen.getByText("你好，我是 ziya。")).toBeInTheDocument();
+    });
+  });
+
   it("渲染 SSE 事件流", async () => {
     renderPage(<TaskDetailPage />, "/tasks/abc", "/tasks/:taskId");
     await waitFor(() => {

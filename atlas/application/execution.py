@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from datetime import timedelta
 
 from sqlalchemy.orm import Session
@@ -36,6 +37,8 @@ SLOT_RETRY_DELAY_SECONDS = 30
 HEAVY_SLOT_NAME = "heavy"
 #: 当前图版本（注册表见 atlas/graphs/registry.py；旧图兼容见 ADR-0006）
 GRAPH_VERSION = "w03-1"
+#: W02 遗留占位图版本（TaskService 预建 run 行的历史值；从未注册构建器）
+LEGACY_PLACEHOLDER_VERSION = "w02-mock"
 
 
 class LeaseLostError(TaskError):
@@ -82,8 +85,11 @@ class ExecutionService:
         *,
         lease_seconds: int = LEASE_SECONDS,
         graph_version: str = GRAPH_VERSION,
+        kind_graph_versions: Mapping[str, str] | None = None,
         trace_id: str = "",
     ) -> LeaseClaim | None:
+        """按任务 kind 选择图版本（W17）：kind_graph_versions 命中则用映射值，
+        否则用缺省 graph_version；恢复执行沿用 run 已记录版本（§3.2 第 6 条）。"""
         """领取一个到期任务：FOR UPDATE SKIP LOCKED，写 lease_owner/lease_until/epoch。
 
         同一任务复用同一 run 行并递增 epoch（运行世代 = fencing token）；
@@ -104,7 +110,7 @@ class ExecutionService:
             run = RunRecord(
                 id=str(uuid.uuid4()),
                 task_id=task.id,
-                graph_version=graph_version,
+                graph_version=(kind_graph_versions or {}).get(task.kind, graph_version),
                 epoch=1,
                 lease_owner=worker_id,
                 lease_until=now + timedelta(seconds=lease_seconds),
@@ -116,7 +122,10 @@ class ExecutionService:
             )
             await self._runs.add(run)
         else:
-            # 旧图兼容：恢复执行沿用 run 上记录的 graph_version，不覆盖（§3.2 第 6 条）
+            # W17：W02 遗留占位运行（w02-mock，从未执行 epoch=0）在领取时落定
+            # 真实图版本；已执行过的运行沿用记录版本，不做未受测迁移（§3.2 第 6 条）
+            if run.graph_version == LEGACY_PLACEHOLDER_VERSION and run.epoch == 0:
+                run.graph_version = (kind_graph_versions or {}).get(task.kind, graph_version)
             run.epoch += 1
             run.lease_owner = worker_id
             run.lease_until = now + timedelta(seconds=lease_seconds)
