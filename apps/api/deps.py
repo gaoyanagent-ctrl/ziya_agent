@@ -14,6 +14,7 @@ from apps.api.security import csrf_token_matches, is_same_origin, read_session_t
 from atlas.adapters.knowledge.repository import SqlMemoryRepository
 from atlas.adapters.knowledge.shiye_mcp import ShiyeMcpSource
 from atlas.adapters.knowledge.unavailable import UnavailableKnowledgeSource
+from atlas.adapters.learning.repository import SqlLessonRepository
 from atlas.adapters.repositories import (
     SqlApprovalRepository,
     SqlArtifactRepository,
@@ -36,6 +37,7 @@ from atlas.application.approval import ApprovalService
 from atlas.application.artifact import ArtifactService
 from atlas.application.auth import AuthError, AuthService
 from atlas.application.knowledge import KnowledgeService
+from atlas.application.learning import LearningService
 from atlas.application.project import ProjectService
 from atlas.application.scheduling import NotificationService, ScheduleService
 from atlas.application.task import TaskService
@@ -55,6 +57,7 @@ class RequestScope:
     projects: ProjectService
     knowledge: KnowledgeService
     schedules: ScheduleService
+    lessons: LearningService
     notifications: NotificationService
     trace_id: str
 
@@ -147,6 +150,13 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             clock=state.clock,
             db=db,
         )
+        lesson_service = LearningService(
+            lessons=SqlLessonRepository(db),
+            projects=SqlProjectRepository(db),
+            idempotency=SqlIdempotencyRepository(db),
+            clock=state.clock,
+            db=db,
+        )
         yield RequestScope(
             settings=state.settings,
             db=db,
@@ -157,6 +167,7 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             projects=project_service,
             knowledge=knowledge_service,
             schedules=schedule_service,
+            lessons=lesson_service,
             notifications=notification_service,
             trace_id=getattr(request.state, "trace_id", ""),
         )

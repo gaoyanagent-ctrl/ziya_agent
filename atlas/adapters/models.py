@@ -704,3 +704,44 @@ class OperationRow(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+
+class LessonRow(Base):
+    """课程与进度（W14 迁移 0010；Atlas-02 §5 lessons 表）。
+
+    material_rev：同一材料的版本号（导入即 +1）；chapters/progress 为带
+    schema_version 的 JSONB；课程进度版本控制经 material_rev + updated_at。
+    """
+
+    __tablename__ = "lessons"
+    __table_args__ = (
+        Index("ix_lessons_owner_project", "owner_id", "project_id"),
+        Index("ix_lessons_owner_material", "owner_id", "material_name"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    material_name: Mapped[str] = mapped_column(Text, nullable=False)
+    material_rev: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    chapters: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="active")
+    progress: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
