@@ -24,6 +24,8 @@
 | 17 | P3 | W10 multipart 上传/鉴权下载原仅经 TestClient 验证 | W10 2026-12-28 | 2026-12-28 已经公网域名 ziya.naturedao.tech（nginx+frp→本机 uvicorn）真实验证：登录、上传 201、鉴权下载（附件头/no-store/nosniff）、导出、SSE 实时事件均通过；浏览器端体验与断线重连细节仍待 W12/W13 | 部分处置，余 W12/W13 |
 | 18 | P3 | openapi-typescript 7.13 JS API 与 TypeScript 7 不兼容（ts.factory undefined） | W12 2026-12-28 | scripts/gen-types.sh 以隔离临时目录 typescript@5.9.3 生成 schema.d.ts，生成产物提交入库；后端契约仍由 contract-check 守卫（ADR-0004 第 3 条）；W13 另发现其对等依赖（typescript ^5.x）导致 npm ci ERESOLVE，已移除 apps/web 冗余 devDependency（工具仅隔离脚本使用） | 已处置（规避方案） |
 | 19 | P3 | gen-types.sh 仓库根路径计算错误（../.. 解析到 apps/ 而非仓库根），W05 契约更新时暴露 | W05 2026-12-28 | 修正为 ../../..；类型生成恢复正常（schema.d.ts 已含审批端点类型）；W12 期间未触发或因调用路径差异 | 已处置 |
+| 20 | P1 | Worker 独立进程未导入 atlas.graphs.graph → 图版本注册表为空 → 所有任务失败 GRAPH_VERSION_UNSUPPORTED | W03 2026-12-28 | 故障注入脚本首次运行暴露（18 项中 4 项失败）；集成测试因直接导入图模块而掩盖。修复：worker.py 显式 register_default()（幂等）；复测故障注入 18/18 通过、集成 13/13 通过 | 已处置 |
+| 21 | P2 | 事务纪律泄漏：claim_next 无候选分支与回收「跳过」分支未结束事务（持 ACCESS SHARE/行锁，阻塞后续 TRUNCATE/DDL 造成挂起）；集成测试 harness 会话未关闭 | W03 2026-12-28 | 修复：提前返回路径显式 rollback；测试侧 autouse 夹具统一关闭 harness 会话；AT03 集成 13 项与故障注入全量复测通过 | 已处置 |
 
 ## 处置规则
 

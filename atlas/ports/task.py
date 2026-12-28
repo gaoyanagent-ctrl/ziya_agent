@@ -75,6 +75,7 @@ class RunRecord:
     created_at: datetime
     updated_at: datetime
     checkpoint_ref: str = ""  # 检查点引用由 W03 写入；W02 恒为空
+    active: bool = True  # 活动运行标记；部分唯一索引 uq_runs_active_task（W03）
 
 
 class ProjectRepository(Protocol):
@@ -110,6 +111,15 @@ class TaskRepository(Protocol):
 
     async def count_for_project(self, project_id: str) -> int: ...
 
+    async def lock_by_id(self, task_id: str) -> TaskRecord | None:
+        """调度器内部用（W03 回收器）：不限 owner 锁定任务行。"""
+        ...
+
+    async def claim_candidate(self, now: datetime) -> TaskRecord | None:
+        """W03 租约领取候选：QUEUED/RETRY_WAIT 且到期，按 priority 降序、
+        available_at 与 id 升序，FOR UPDATE SKIP LOCKED 锁定任务行。"""
+        ...
+
 
 class TaskEventRepository(Protocol):
     async def next_seq(self, task_id: str) -> int: ...
@@ -137,3 +147,32 @@ class RunRepository(Protocol):
     async def get_active(self, task_id: str) -> RunRecord | None: ...
 
     async def update(self, run: RunRecord) -> None: ...
+
+    async def get_by_id(self, run_id: str) -> RunRecord | None: ...
+
+    async def heartbeat(
+        self, run_id: str, epoch: int, worker_id: str, *, now: datetime, lease_until: datetime
+    ) -> bool:
+        """条件更新续租：匹配 run_id、epoch、当前租约持有者且租约未过期。
+        返回 False 表示租约已丢失（旧执行器被拒）。"""
+        ...
+
+    async def fenced_touch(
+        self,
+        run_id: str,
+        epoch: int,
+        worker_id: str,
+        *,
+        now: datetime,
+        lease_until: datetime | None = None,
+        checkpoint_ref: str | None = None,
+        remaining_steps: int | None = None,
+        active: bool | None = None,
+    ) -> bool:
+        """栅栏式进度提交：同一事务内匹配 run_id、epoch 与当前租约；
+        旧执行器提交被拒（返回 False）。"""
+        ...
+
+    async def find_expired(self, now: datetime, limit: int = 50) -> list[RunRecord]:
+        """回收器用：活动且租约已过期的运行。"""
+        ...

@@ -1,0 +1,78 @@
+# W03 回归证据（2026-12-28）
+# 序列：make ci 全量 + 故障注入脚本（真实子进程）
+
+## make ci
+bash scripts/ci-secret-scan.sh
+密钥扫描通过
+uv run ruff check .
+All checks passed!
+uv run ruff format --check .
+112 files already formatted
+uv run mypy atlas apps
+Success: no issues found in 58 source files
+uv run pytest -m "not integration" -q
+........................................................................ [ 29%]
+........................................................................ [ 58%]
+........................................................................ [ 88%]
+.............................                                            [100%]
+245 passed, 63 deselected in 0.84s
+docker compose -f deploy/docker-compose.yml up -d postgres
+ Container atlas-postgres  Running
+等待 PostgreSQL 就绪...
+uv run pytest tests/integration/test_migrations.py -q
+...                                                                      [100%]
+3 passed in 2.14s
+uv run pytest -m integration -q
+...............................................................          [100%]
+63 passed, 245 deselected in 36.19s
+uv run python scripts/dump_openapi.py --check
+OpenAPI 快照检查通过
+cd apps/web && npx tsc --noEmit
+cd apps/web && npx vitest run
+
+ RUN  v5.1.2 /ai_agent/ziya/apps/web
+
+
+ Test Files  5 passed (5)
+      Tests  13 passed (13)
+   Start at  06:59:58
+   Duration  1.52s (environment 42%, tests 33%, setup 13%, import 9%, transform 2%, worker 1%)
+
+cd apps/web && npx vite build
+vite v8.4.6 building client environment for production...
+transforming...
+✓ 147 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.52 kB │ gzip:  0.34 kB
+dist/assets/index-B7ky6gQh.css    2.52 kB │ gzip:  1.02 kB
+dist/assets/index-C2bATYW2.js   310.22 kB │ gzip: 97.00 kB
+
+✓ built in 161ms
+CI 本地序列通过（真实浏览器 E2E/评测/冒烟/备份门禁待对应阶段落地）
+make ci 退出码：0
+
+## 故障注入脚本 scripts/fault_inject_w03.py
+[✓] 阶段 1：Worker-1 领取任务 A — 短租约 3s（演示加速；生产冻结 60s）
+[✓] 阶段 1：第一步完成后异常传出图（模拟 SIGKILL） — s1 事件入库=True，任务状态=RUNNING
+[✓] 阶段 1：任务保持 RUNNING（租约由已死执行器持有）
+[✓] 阶段 2：重任务 B 已提交（QUEUED）
+[✓] 阶段 2：回收器子进程正常退出 — reclaim once: {'runs_expired': 1, 'actions': {'b8d8a495-5507-4518-8d86-64fa48b81589': 'requeued'}, '
+[✓] 阶段 2：A 租约被回收后重新入队（RETRY_WAIT） — 状态=RETRY_WAIT
+[✓] 阶段 2：120 秒内重新取得可恢复任务（AT03 通过条件） — 崩溃 → 可重领取实测 4.1s（演示短租约；生产 60+15<120）
+[✓] 阶段 2：Worker-2 恢复执行 A 成功（SUCCEEDED） — 状态=SUCCEEDED
+[✓] 阶段 2：已完成动作不重做（s1 事件恰一次） — s1 事件数=1
+[✓] 阶段 2：恢复自检查点继续（s2/s3 执行） — 步骤事件=['s1', 's2', 's3']
+[✓] 阶段 2：重任务 B 执行成功（heavy 槽位获取/释放） — 状态=SUCCEEDED
+[✓] 阶段 3：旧执行器提交被 fencing 拒绝（epoch 不匹配） — LeaseLostError
+[✓] 阶段 4：Worker-4 领取任务 C
+[✓] 阶段 4：暂停生效（PAUSED，检查点保留位置） — 状态=PAUSED
+[✓] 阶段 4：暂停时不启动新工具（无 s2/s3 事件） — 步骤事件=[]
+[✓] 阶段 4：恢复后从检查点完成（SUCCEEDED） — 状态=SUCCEEDED
+[✓] 阶段 4：全部步骤完成（s1/s2/s3） — 步骤事件=['s1', 's2', 's3']
+[✓] 节点事件示例已导出 — docs/examples/w03-node-events.jsonl（22 条事件，真实运行数据）
+
+==============================================================
+W03 故障注入：18/18 项通过
+结果：全部通过（模拟/真实标记见脚本 docstring 诚实标记）
+脚本退出码：0

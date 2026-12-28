@@ -1,0 +1,602 @@
+"""真实 Worker（M03 / W03）：租约领取 → 图执行 → 心跳 → 结果处置。
+
+与 mock_worker（W02 夹具，保留）的区别：本 Worker 走真实租约
+（FOR UPDATE SKIP LOCKED）、fencing 提交、PostgresSaver 检查点与重任务槽位。
+
+关键纪律（Atlas-02 §3.2）：
+- 心跳 15 秒、租约 60 秒；心跳使用独立会话，不与图执行会话交错；
+- 租约丢失立即停止提交（LeaseLostError 由 fencing 提交拒绝兜底）；
+- 步骤边界检查 pause/cancel：暂停时不启动新工具；
+- 检查点 thread_id = run.id；恢复消息由服务端生成；
+- 旧图兼容：run.graph_version 未注册 → 任务失败，不做未受测迁移。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import os
+import socket
+import time
+from dataclasses import dataclass
+
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from langgraph.types import Command
+from sqlalchemy.orm import Session, sessionmaker
+
+from apps.api.config import Settings
+from atlas.adapters.clock import SystemClock
+from atlas.adapters.db import make_engine, make_session_factory
+from atlas.adapters.repositories import (
+    SqlApprovalRepository,
+    SqlAuditSink,
+    SqlHeavySlotRepository,
+    SqlIdempotencyRepository,
+    SqlOperationRepository,
+    SqlProjectRepository,
+    SqlRunRepository,
+    SqlTaskEventRepository,
+    SqlTaskRepository,
+)
+from atlas.application.approval import ApprovalService
+from atlas.application.execution import (
+    GRAPH_VERSION,
+    HEARTBEAT_SECONDS,
+    LEASE_SECONDS,
+    SLOT_RETRY_DELAY_SECONDS,
+    ExecutionService,
+    HeavySlotService,
+    LeaseLostError,
+)
+from atlas.application.task import TaskService
+from atlas.domain.policy import (
+    POLICY_VERSION,
+    ActionEffect,
+    ActionProposal,
+    DataLevel,
+    RiskLevel,
+)
+from atlas.domain.task import TaskStatus
+from atlas.graphs import registry
+from atlas.graphs.checkpoints import make_checkpointer
+from atlas.graphs.graph import register_default
+from atlas.graphs.limits import DEFAULT_LIMITS, Limits
+from atlas.graphs.planning import derive_plan
+from atlas.graphs.runtime import (
+    CONTROL_CANCEL,
+    CONTROL_CANCEL_UNKNOWN,
+    CONTROL_OK,
+    CONTROL_PAUSE,
+    GraphRuntime,
+)
+from atlas.graphs.tools import TOOLS
+from atlas.ports.auth import Clock
+from atlas.ports.execution import LeaseClaim
+
+#: Worker 独立进程：显式注册默认图版本（否则注册表为空，任务将诚实失败
+#: GRAPH_VERSION_UNSUPPORTED）。导入 graph 模块即触发注册，此处显式调用保证幂等。
+register_default()
+
+#: W03 假工具提案版本（真实工具版本治理随 W07）
+FAKE_TOOL_VERSION = "w03-fake-1"
+
+
+@dataclass
+class WorkerConfig:
+    worker_id: str = ""
+    lease_seconds: int = LEASE_SECONDS
+    heartbeat_seconds: int = HEARTBEAT_SECONDS
+    poll_seconds: float = 2.0
+    max_runs: int | None = None  # 处理 N 个任务后退出（None=无限）
+    idle_exit_seconds: float | None = None  # 空闲超过该秒数且未达 max_runs 时退出（脚本用）
+
+
+def default_worker_id() -> str:
+    return socket.gethostname() + "-" + str(os.getpid())
+
+
+class AtlasWorker:
+    def __init__(
+        self,
+        *,
+        factory: sessionmaker[Session],
+        database_url: str,
+        clock: Clock | None = None,
+        config: WorkerConfig | None = None,
+        limits: Limits = DEFAULT_LIMITS,
+    ):
+        self._factory = factory
+        self._database_url = database_url
+        self._clock = clock or SystemClock()
+        self._config = config or WorkerConfig()
+        if not self._config.worker_id:
+            self._config.worker_id = default_worker_id()
+        self._limits = limits
+        self._checkpointer: AsyncPostgresSaver | None = None
+        self._lease_lost = False
+        self._stop = asyncio.Event()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _session(self) -> Session:
+        return self._factory()
+
+    def _execution(self, db: Session) -> ExecutionService:
+        return ExecutionService(
+            tasks=SqlTaskRepository(db),
+            runs=SqlRunRepository(db),
+            events=SqlTaskEventRepository(db),
+            operations=SqlOperationRepository(db),
+            clock=self._clock,
+            db=db,
+        )
+
+    async def run_forever(self) -> int:
+        processed = 0
+        idle_deadline: float | None = None
+        if self._config.idle_exit_seconds is not None:
+            idle_deadline = time.monotonic() + self._config.idle_exit_seconds
+        while not self._stop.is_set():
+            outcome = await self.run_once()
+            if outcome is None:
+                if idle_deadline is not None and time.monotonic() >= idle_deadline:
+                    break
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._stop.wait(), timeout=self._config.poll_seconds)
+                continue
+            processed += 1
+            if self._config.max_runs is not None and processed >= self._config.max_runs:
+                break
+        return processed
+
+    async def run_once(self) -> str | None:
+        """领取并执行一个任务；无任务可领返回 None。"""
+        self._lease_lost = False
+        db = self._session()
+        try:
+            execution = self._execution(db)
+            claim = await execution.claim_next(
+                self._config.worker_id,
+                lease_seconds=self._config.lease_seconds,
+                graph_version=GRAPH_VERSION,
+            )
+        finally:
+            db.close()
+        if claim is None:
+            return None
+        return await self._execute(claim)
+
+    async def _execute(self, claim: LeaseClaim) -> str:
+        db = self._session()
+        try:
+            return await self._execute_inner(claim, db)
+        finally:
+            db.close()
+
+    async def _execute_inner(self, claim: LeaseClaim, db: Session) -> str:
+        execution = self._execution(db)
+        slots = HeavySlotService(slots=SqlHeavySlotRepository(db), clock=self._clock, db=db)
+        task_service = TaskService(
+            tasks=SqlTaskRepository(db),
+            events=SqlTaskEventRepository(db),
+            idempotency=SqlIdempotencyRepository(db),
+            projects=SqlProjectRepository(db),
+            runs=SqlRunRepository(db),
+            clock=self._clock,
+            db=db,
+        )
+        approvals = ApprovalService(
+            tasks=SqlTaskRepository(db),
+            approvals=SqlApprovalRepository(db),
+            operations=SqlOperationRepository(db),
+            task_service=task_service,
+            audit=SqlAuditSink(db),
+            clock=self._clock,
+            db=db,
+        )
+        heavy_held = {"value": False}
+
+        def _fake_proposal(
+            *, owner_id: str, task_id: str, step_id: str, tool: str, effect: str, args: dict
+        ) -> ActionProposal:
+            # W03 假工具提案：风险取提案 L3 与效果基线较高者（effective_risk），
+            # 确定性触发审批路径且无需重新认证；真实风险分级随 W04/W07
+            return ActionProposal(
+                tool=tool,
+                tool_version=FAKE_TOOL_VERSION,
+                effect=ActionEffect(effect),
+                risk=RiskLevel.L3,
+                target="workspace:" + task_id,
+                data_level=DataLevel.PERSONAL,
+                params={"step_id": step_id, **args},
+            )
+
+        async def emit_step(event: dict) -> None:
+            ref = "langgraph:" + claim.run.id
+            checkpoint_id = ""
+            if self._checkpointer is not None:
+                snap = await self._checkpointer.aget_tuple(_thread_config(claim.run.id))
+                if snap is not None:
+                    checkpoint_id = str(snap.checkpoint.get("id", ""))
+            await execution.save_progress(
+                claim,
+                checkpoint_ref=ref + (":" + checkpoint_id if checkpoint_id else ""),
+                remaining_steps=event.get("remaining_steps"),
+                step_event=event,
+            )
+
+        async def check_control() -> str:
+            if self._lease_lost:
+                raise LeaseLostError(claim.run.id, details={"epoch": claim.run.epoch})
+            repo = SqlTaskRepository(db)
+            task = await repo.lock_by_id(claim.task.id)
+            db.rollback()  # 只读检查：立即释放锁与快照
+            if task is None:
+                return CONTROL_CANCEL
+            if task.status is TaskStatus.PAUSING:
+                return CONTROL_PAUSE
+            if task.status is TaskStatus.CANCELLING:
+                unknown = await execution.has_unknown_write(claim.task.id)
+                db.rollback()
+                return CONTROL_CANCEL_UNKNOWN if unknown else CONTROL_CANCEL
+            if task.status in (
+                TaskStatus.CANCELLED,
+                TaskStatus.FAILED,
+                TaskStatus.SUCCEEDED,
+            ):
+                return CONTROL_CANCEL  # 任务已被外部终结：停止执行
+            return CONTROL_OK
+
+        async def slot_acquire(name: str) -> bool:
+            ok = await slots.try_acquire(
+                name,
+                run_id=claim.run.id,
+                task_id=claim.task.id,
+                worker_id=claim.worker_id,
+                lease_seconds=claim.lease_seconds,
+            )
+            heavy_held["value"] = ok
+            return ok
+
+        async def slot_release(name: str) -> bool:
+            heavy_held["value"] = False
+            return await slots.release(name, claim.run.id)
+
+        async def request_approval(
+            *, task_id: str, owner_id: str, step_id: str, tool: str, effect: str, args: dict
+        ) -> dict:
+            proposal = _fake_proposal(
+                owner_id=owner_id,
+                task_id=task_id,
+                step_id=step_id,
+                tool=tool,
+                effect=effect,
+                args=args,
+            )
+            record = await approvals.request_approval(
+                owner_id=owner_id,
+                task_id=task_id,
+                proposal=proposal,
+                logical_step=step_id,
+                allowed_tools=frozenset(TOOLS),
+                intent_version="w03-1",
+            )
+            return {"approval_id": record.id, "state": record.status.value}
+
+        async def get_approval(approval_id: str) -> dict | None:
+            repo = SqlApprovalRepository(db)
+            record = await repo.get(approval_id)
+            db.rollback()
+            if record is None:
+                return None
+            return {"id": record.id, "state": record.status.value, "task_id": record.task_id}
+
+        async def execute_approved(approval_id: str, context: dict) -> dict:
+            proposal = _fake_proposal(
+                owner_id=str(context.get("owner_id", "")),
+                task_id=str(context.get("task_id", "")),
+                step_id=str(context.get("step_id", "")),
+                tool=str(context.get("tool", "")),
+                effect=str(context.get("effect", "")),
+                args=dict(context.get("args") or {}),
+            )
+            result = await approvals.execute_approved(
+                owner_id=str(context.get("owner_id", "")),
+                task_id=str(context.get("task_id", "")),
+                approval_id=approval_id,
+                proposal=proposal,
+                logical_step=str(context.get("step_id", "")),
+                intent_version="w03-1",
+            )
+            operation = result.operation
+            # W03 假工具回执：模拟外发走完整账本（PREPARED→DISPATCHED→CONFIRMED）。
+            # 诚实标记：simulated=True；真实工具回执查询随 W07 落地。
+            await approvals.mark_dispatched(
+                owner_id=str(context.get("owner_id", "")),
+                task_id=str(context.get("task_id", "")),
+                op_key=operation.op_key,
+            )
+            receipt = {
+                "status": "sent",
+                "external_id": "w03-fake-" + operation.op_key[:12],
+                "simulated": True,
+            }
+            await approvals.confirm(
+                owner_id=str(context.get("owner_id", "")),
+                task_id=str(context.get("task_id", "")),
+                op_key=operation.op_key,
+                receipt=receipt,
+            )
+            return {
+                "tool": operation.tool,
+                "operation_id": operation.id,
+                "operation_state": "CONFIRMED",
+                "created": result.created,
+                "simulated": True,
+            }
+
+        runtime = GraphRuntime(
+            emit_step=emit_step,
+            check_control=check_control,
+            now=self._clock.now,
+            slot_acquire=slot_acquire,
+            slot_release=slot_release,
+            request_approval=request_approval,
+            get_approval=get_approval,
+            execute_approved=execute_approved,
+        )
+
+        builder_fn = registry.get_builder(claim.run.graph_version)
+        if builder_fn is None:
+            # 旧图兼容：未注册版本不做未受测迁移，诚实失败
+            await execution.complete(
+                claim, outcome=TaskStatus.FAILED, error_code="GRAPH_VERSION_UNSUPPORTED"
+            )
+            return "failed:GRAPH_VERSION_UNSUPPORTED"
+        if self._checkpointer is None:
+            self._checkpointer = await make_checkpointer(self._database_url)
+        graph = builder_fn(
+            runtime,
+            checkpointer=self._checkpointer,
+            graph_version=claim.run.graph_version,
+            limits=self._limits,
+        )
+        config = _thread_config(claim.run.id)
+        config["recursion_limit"] = 4 * self._limits.max_tool_steps + 40
+
+        heartbeat_task = asyncio.create_task(self._heartbeat_loop(claim, heavy_held))
+        try:
+            state_snapshot = await graph.aget_state(config)
+            if not state_snapshot.values:
+                initial = {
+                    "task_id": claim.task.id,
+                    "run_id": claim.run.id,
+                    "graph_version": claim.run.graph_version,
+                    "owner_id": claim.task.owner_id,
+                    "project_id": claim.task.project_id,
+                    "kind": claim.task.kind,
+                    "goal": claim.task.goal,
+                    "policy_version": POLICY_VERSION,
+                    "plan": derive_plan(claim.task.goal, claim.task.kind),
+                    "cursor": 0,
+                    "context_refs": [],
+                    "tool_result_refs": [],
+                    "errors": [],
+                    "deadline": time.time() + self._limits.max_active_seconds,
+                }
+                final = await graph.ainvoke(initial, config)
+            else:
+                # 恢复：刷新活跃时间预算（等待人工不占活跃时间，§3.2 第 5 条）。
+                # 有活动中断 → 服务端生成恢复消息（客户端不得传入任意图状态）；
+                # 无中断但有挂起节点 → 崩溃恢复，重跑挂起节点（检查点+账本保证不重做）。
+                pending_tasks = list(state_snapshot.tasks or ())
+                has_interrupt = any(getattr(t, "interrupts", ()) for t in pending_tasks)
+                if has_interrupt:
+                    reasons = _interrupt_reasons(pending_tasks)
+                    if reasons & {"approval", "approval_pending"}:
+                        resume_value = await self._build_resume_value(db, claim)
+                    else:
+                        resume_value = {"generated_by": "worker", "reason": "resume"}
+                    final = await graph.ainvoke(
+                        Command(
+                            resume=resume_value,
+                            update={"deadline": time.time() + self._limits.max_active_seconds},
+                        ),
+                        config,
+                    )
+                else:
+                    final = await graph.ainvoke(None, config)
+            # LangGraph 1.x 中断语义：ainvoke 返回结果携带 __interrupt__（不抛异常）
+            if isinstance(final, dict) and "__interrupt__" in final:
+                if heavy_held["value"]:
+                    await slots.release("heavy", claim.run.id)
+                reasons = _result_interrupt_reasons(final)
+                if reasons & {"approval", "approval_pending"}:
+                    # 审批中断：任务已 WAITING_APPROVAL（request_approval 完成转换）
+                    await execution.release_for_waiting(claim)
+                    return "waiting"
+                if "defer" in reasons:
+                    # 槽位延迟中断：检查点保留位置；任务延迟排队（禁止忙等，§3.2 第 2 条）
+                    await execution.defer_to_retry_wait(
+                        claim,
+                        delay_seconds=SLOT_RETRY_DELAY_SECONDS,
+                        reason="no_slot",
+                    )
+                    return "deferred"
+                # 暂停中断：检查点保留位置；完成暂停收尾（PAUSING → PAUSED，释放租约）
+                checkpoint_ref = "langgraph:" + claim.run.id
+                snap = await self._checkpointer.aget_tuple(config)
+                if snap is not None:
+                    checkpoint_ref += ":" + str(snap.checkpoint.get("id", ""))
+                await execution.save_pause(claim, checkpoint_ref=checkpoint_ref)
+                return "paused"
+        except LeaseLostError:
+            return "lease_lost"
+        except Exception:
+            # 执行崩溃：不改任务状态；租约到期后由回收器按分支处置（§3.2 第 7 条）
+            return "crash"
+        finally:
+            heartbeat_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await heartbeat_task
+
+        outcome = str(final.get("outcome") or "")
+        if outcome == "succeeded":
+            await execution.complete(claim, outcome=TaskStatus.SUCCEEDED)
+            if heavy_held["value"]:
+                await slots.release("heavy", claim.run.id)
+            return "succeeded"
+        if outcome in ("failed", "invalid_plan"):
+            errors = final.get("errors") or []
+            code = str(errors[-1].get("code", "GRAPH_FAILED")) if errors else "GRAPH_FAILED"
+            await execution.complete(claim, outcome=TaskStatus.FAILED, error_code=code)
+            if heavy_held["value"]:
+                await slots.release("heavy", claim.run.id)
+            return "failed:" + code
+        if outcome == "paused":
+            checkpoint_ref = "langgraph:" + claim.run.id
+            snap2 = await self._checkpointer.aget_tuple(config)
+            if snap2 is not None:
+                checkpoint_ref += ":" + str(snap2.checkpoint.get("id", ""))
+            await execution.save_pause(claim, checkpoint_ref=checkpoint_ref)
+            if heavy_held["value"]:
+                await slots.release("heavy", claim.run.id)
+            return "paused"
+        if outcome == "cancelled":
+            await execution.finish_cancel(claim, unknown_effect=False)
+            if heavy_held["value"]:
+                await slots.release("heavy", claim.run.id)
+            return "cancelled"
+        if outcome == "cancel_unknown":
+            await execution.finish_cancel(claim, unknown_effect=True)
+            if heavy_held["value"]:
+                await slots.release("heavy", claim.run.id)
+            return "cancel_unknown"
+        if outcome == "needs_review":
+            errors = final.get("errors") or []
+            reason = str(errors[-1].get("code", "UNKNOWN_EFFECT")) if errors else "UNKNOWN_EFFECT"
+            await execution.mark_needs_review(claim, reason=reason)
+            if heavy_held["value"]:
+                await slots.release("heavy", claim.run.id)
+            return "needs_review"
+        if outcome == "deferred":
+            await execution.defer_to_retry_wait(
+                claim,
+                delay_seconds=SLOT_RETRY_DELAY_SECONDS,
+                reason=str(final.get("deferred") or "deferred"),
+            )
+            return "deferred"
+        if outcome == "rejected":
+            # 任务已被审批拒绝路径终结（W05 decide → CANCELLED）：仅失活运行行
+            await execution.abandon_run(claim)
+            return "rejected"
+        await execution.complete(
+            claim, outcome=TaskStatus.FAILED, error_code="GRAPH_UNKNOWN_OUTCOME"
+        )
+        return "failed:GRAPH_UNKNOWN_OUTCOME"
+
+    async def _build_resume_value(self, db: Session, claim: LeaseClaim) -> dict:
+        """服务端生成恢复消息：依据操作账本/审批记录，而非客户端输入。"""
+        repo = SqlApprovalRepository(db)
+        records = await repo.list_for_task(claim.task.id)
+        db.rollback()
+        active = [r for r in records if r.status.value not in ("REJECTED", "EXPIRED")]
+        if not active:
+            return {"approval_id": "", "generated_by": "worker"}
+        latest = max(active, key=lambda r: r.created_at)
+        return {"approval_id": latest.id, "generated_by": "worker"}
+
+    async def _heartbeat_loop(self, claim: LeaseClaim, heavy_held: dict) -> None:
+        """心跳循环：独立会话续租（运行租约 + 重任务槽位租约）。"""
+        while not self._stop.is_set():
+            try:
+                await asyncio.sleep(self._config.heartbeat_seconds)
+            except asyncio.CancelledError:
+                return
+            hb_db = self._session()
+            try:
+                hb_execution = self._execution(hb_db)
+                ok = await hb_execution.heartbeat(claim)
+                if ok and heavy_held.get("value"):
+                    hb_slots = HeavySlotService(
+                        slots=SqlHeavySlotRepository(hb_db), clock=self._clock, db=hb_db
+                    )
+                    await hb_slots.heartbeat(
+                        "heavy", claim.run.id, claim.worker_id, lease_seconds=claim.lease_seconds
+                    )
+                if not ok:
+                    self._lease_lost = True
+                    return
+            finally:
+                hb_db.close()
+
+
+def _interrupt_reasons(pending_tasks: list) -> set[str]:
+    """从快照挂起任务中提取中断 reason 集合（暂停/审批分派依据）。"""
+    reasons: set[str] = set()
+    for task in pending_tasks:
+        for intr in getattr(task, "interrupts", ()) or ():
+            value = getattr(intr, "value", None)
+            if isinstance(value, dict):
+                reasons.add(str(value.get("reason", "")))
+    return reasons
+
+
+def _result_interrupt_reasons(final: dict) -> set[str]:
+    """从 ainvoke 结果的 __interrupt__ 列表中提取中断 reason 集合。"""
+    reasons: set[str] = set()
+    for intr in final.get("__interrupt__") or ():
+        value = getattr(intr, "value", None)
+        if isinstance(value, dict):
+            reasons.add(str(value.get("reason", "")))
+    return reasons
+
+
+def _thread_config(run_id: str) -> RunnableConfig:
+    return {"configurable": {"thread_id": run_id}}
+
+
+def build_worker(
+    config: WorkerConfig | None = None, settings: Settings | None = None
+) -> AtlasWorker:
+    settings = settings or Settings()
+    engine = make_engine(settings.database_url)
+    factory = make_session_factory(engine)
+    worker = AtlasWorker(
+        factory=factory,
+        database_url=settings.database_url,
+        config=config,
+    )
+    return worker
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Atlas 真实 Worker（W03）")
+    parser.add_argument("--worker-id", default="", help="Worker 标识（默认主机名-PID）")
+    parser.add_argument("--max-runs", type=int, default=None, help="处理 N 个任务后退出")
+    parser.add_argument("--idle-exit", type=float, default=None, help="空闲 N 秒后退出")
+    parser.add_argument("--lease-seconds", type=int, default=LEASE_SECONDS)
+    parser.add_argument("--heartbeat-seconds", type=int, default=HEARTBEAT_SECONDS)
+    args = parser.parse_args()
+    config = WorkerConfig(
+        worker_id=args.worker_id,
+        lease_seconds=args.lease_seconds,
+        heartbeat_seconds=args.heartbeat_seconds,
+        max_runs=args.max_runs,
+        idle_exit_seconds=args.idle_exit,
+    )
+    worker = build_worker(config)
+
+    async def _run() -> None:
+        with contextlib.suppress(KeyboardInterrupt):
+            processed = await worker.run_forever()
+            print("worker " + worker._config.worker_id + " processed=" + str(processed))
+
+    asyncio.run(_run())
+
+
+if __name__ == "__main__":
+    main()

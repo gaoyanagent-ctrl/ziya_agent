@@ -179,6 +179,12 @@ class RunRow(Base):
     __table_args__ = (
         Index("ix_runs_task_id", "task_id"),
         Index("ix_runs_lease_until", "lease_until"),
+        Index(
+            "uq_runs_active_task",
+            "task_id",
+            unique=True,
+            postgresql_where=text("active"),
+        ),
         {"schema": SCHEMA},
     )
 
@@ -195,9 +201,27 @@ class RunRow(Base):
     checkpoint_ref: Mapped[str] = mapped_column(Text, nullable=False, default="")
     attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     remaining_steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class HeavySlotRow(Base):
+    """跨进程重任务槽位（W03；Atlas-02 §3.2 第 2 条）。heavy 槽位由浏览器与编译共享。"""
+
+    __tablename__ = "heavy_slots"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    slot_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    holder_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    holder_task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    holder_worker: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
