@@ -44,6 +44,10 @@ class GraphRuntime:
     execute_approved: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     #: 退避睡眠（测试注入快速替身）
     sleep: Callable[[float], Awaitable[None]] = field(default=asyncio.sleep)
+    #: 对话网关（W17 chat 图专用；None → 图诚实失败 MODEL_GATEWAY_UNAVAILABLE）
+    chat_gateway: Any = None
+    #: chat 出站获准目标域名（供应商域并集；空集 = 网关默认拒绝）
+    chat_allowed_targets: frozenset[str] = frozenset()
 
 
 async def _always(value: Any) -> Any:

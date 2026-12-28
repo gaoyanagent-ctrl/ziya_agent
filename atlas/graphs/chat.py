@@ -1,0 +1,127 @@
+"""对话图（W17）：kind=chat 单轮问答 → 真实模型网关（W04）。
+
+纪律：
+- 出站必经 ModelGateway（W04 冻结口径）：隐私过滤 + 策略评估 + 路由日志，
+  本图不直接触网、不读密钥；
+- privacy=private 的任务映射 DataLevel.PERSONAL（云出口全断，从严）；
+- 回答经 emit_step 以 step 事件回写（SSE 实时推送给前端），图内不落盘；
+- 诚实标记：单轮问答；多轮记忆与流式输出待后续批次（issues.md #32）。
+"""
+
+from __future__ import annotations
+
+from typing import Any, TypedDict
+
+from langgraph.graph import END, StateGraph
+
+from atlas.domain.model_gateway import ContextSegments, DataLevel, ModelMode, ModelRequest
+from atlas.graphs.limits import DEFAULT_LIMITS, Limits
+from atlas.graphs.registry import register
+from atlas.graphs.runtime import (
+    CONTROL_CANCEL,
+    CONTROL_CANCEL_UNKNOWN,
+    CONTROL_PAUSE,
+    GraphRuntime,
+)
+
+CHAT_GRAPH_VERSION = "w17-chat"
+CHAT_STEP_ID = "chat-answer"
+
+
+class ChatGraphState(TypedDict, total=False):
+    task_id: str
+    run_id: str
+    graph_version: str
+    owner_id: str
+    kind: str
+    goal: str
+    privacy: str
+    errors: list[dict]
+    outcome: str
+    answer: str
+    provider: str
+    model_id: str
+
+
+def map_privacy(value: str) -> DataLevel:
+    """任务 privacy（private/public）→ 网关 DataLevel；private 从严映射 PERSONAL。"""
+    return DataLevel.PERSONAL if value == "private" else DataLevel.PUBLIC
+
+
+def build_chat_graph(
+    runtime: GraphRuntime,
+    *,
+    checkpointer: Any = None,
+    graph_version: str = CHAT_GRAPH_VERSION,
+    limits: Limits = DEFAULT_LIMITS,
+):
+    """构建编译后的对话图。签名与主图一致（Worker 统一构建入口）。"""
+
+    async def answer(state: ChatGraphState) -> dict:
+        control = await runtime.check_control()
+        if control == CONTROL_PAUSE:
+            return {"outcome": "paused"}
+        if control in (CONTROL_CANCEL, CONTROL_CANCEL_UNKNOWN):
+            return {"outcome": "cancelled" if control == CONTROL_CANCEL else "cancel_unknown"}
+        gateway = runtime.chat_gateway
+        if gateway is None:
+            return {
+                "outcome": "failed",
+                "errors": [
+                    {
+                        "code": "MODEL_GATEWAY_UNAVAILABLE",
+                        "message": "模型网关未装配（供应商配置缺失）",
+                        "step_id": CHAT_STEP_ID,
+                    }
+                ],
+            }
+        request = ModelRequest(
+            request_id=str(state.get("run_id") or ""),
+            purpose="chat",
+            privacy=map_privacy(str(state.get("privacy") or "private")),
+            context=ContextSegments(goal=str(state.get("goal") or "")),
+            allowed_targets=runtime.chat_allowed_targets,
+            mode=ModelMode.AUTO,
+            owner_id=str(state.get("owner_id") or ""),
+            task_id=str(state.get("task_id") or ""),
+            step_id=CHAT_STEP_ID,
+        )
+        try:
+            result = await gateway.generate(request)
+        except Exception as exc:  # noqa: BLE001 —— 网关异常统一如实转失败
+            return {
+                "outcome": "failed",
+                "errors": [
+                    {
+                        "code": "MODEL_CALL_FAILED",
+                        "message": f"模型调用失败：{type(exc).__name__}",
+                        "step_id": CHAT_STEP_ID,
+                    }
+                ],
+            }
+        text = result.text or ""
+        await runtime.emit_step(
+            {
+                "step_id": CHAT_STEP_ID,
+                "answer": text,
+                "provider": result.provider,
+                "model_id": result.model_id,
+                "finish_reason": result.finish_reason,
+            }
+        )
+        return {
+            "outcome": "succeeded",
+            "answer": text,
+            "provider": result.provider,
+            "model_id": result.model_id,
+        }
+
+    graph = StateGraph(ChatGraphState)
+    graph.add_node("answer", answer)
+    graph.set_entry_point("answer")
+    graph.add_edge("answer", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
+def register_default() -> None:
+    register(CHAT_GRAPH_VERSION, build_chat_graph)
