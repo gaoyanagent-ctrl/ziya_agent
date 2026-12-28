@@ -1,0 +1,20 @@
+# W13 部署单元：调度器（15 秒扫描循环）。
+[Unit]
+Description=Atlas ziya scheduler
+After=network-online.target atlas-postgres.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=atlas
+WorkingDirectory=/opt/atlas
+EnvironmentFile=/etc/atlas/atlas.env
+ExecStart=/opt/atlas/.venv/bin/uv run python -m apps.scheduler.worker
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

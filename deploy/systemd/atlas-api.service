@@ -1,0 +1,22 @@
+# W13 部署单元：API（uvicorn）。proxy 为 Caddy（deploy/Caddyfile），
+# postgres 见 deploy/docker-compose.yml。
+[Unit]
+Description=Atlas ziya API
+After=network-online.target atlas-postgres.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=atlas
+WorkingDirectory=/opt/atlas
+EnvironmentFile=/etc/atlas/atlas.env
+ExecStart=/opt/atlas/.venv/bin/uv run uvicorn apps.api.main:app --host 127.0.0.1 --port 8090 --workers 2
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/atlas/artifacts
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

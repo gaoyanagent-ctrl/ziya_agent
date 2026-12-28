@@ -1,0 +1,21 @@
+# W13 部署单元：任务 Worker（常驻循环；--once 供演练）。
+[Unit]
+Description=Atlas ziya task worker
+After=network-online.target atlas-postgres.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=atlas
+WorkingDirectory=/opt/atlas
+EnvironmentFile=/etc/atlas/atlas.env
+ExecStart=/opt/atlas/.venv/bin/uv run python -m apps.worker.worker
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/atlas/artifacts
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+# W13 部署单元：PostgreSQL 容器（podman/docker 由主机运行时决定）。
+# 示例以 docker 为准；compose 见 deploy/docker-compose.yml。
+[Unit]
+Description=Atlas ziya postgres (container)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/docker start atlas-postgres
+ExecStop=/usr/bin/docker stop atlas-postgres
+
+[Install]
+WantedBy=multi-user.target

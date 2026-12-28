@@ -1,0 +1,56 @@
+bash scripts/ci-secret-scan.sh
+密钥扫描通过
+uv run ruff check .
+All checks passed!
+uv run ruff format --check .
+253 files already formatted
+uv run mypy atlas apps
+Success: no issues found in 124 source files
+uv run pytest -m "not integration" -q
+........................................................................ [ 16%]
+........................................................................ [ 32%]
+.......................s................................................ [ 48%]
+........................................................................ [ 64%]
+........................................................................ [ 80%]
+........................................................................ [ 97%]
+.............                                                            [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/unit/test_model_providers_contract.py:167: 真实 Spark 契约测试需 ATLAS_SPARK_CONTRACT=1（验收运行时执行，CI 无密钥跳过）
+444 passed, 1 skipped, 117 deselected in 1.31s
+docker compose -f deploy/docker-compose.yml up -d postgres
+ Container atlas-postgres  Running
+等待 PostgreSQL 就绪...
+uv run pytest tests/integration/test_migrations.py -q
+...                                                                      [100%]
+3 passed in 3.26s
+uv run pytest -m integration -q
+....................................s................................... [ 61%]
+.............................................                            [100%]
+=========================== short test summary info ============================
+SKIPPED [1] tests/integration/test_at04_model_gateway.py:240: 真实 Spark 集成验证需 ATLAS_SPARK_CONTRACT=1（验收运行时执行，CI 无密钥跳过）
+116 passed, 1 skipped, 445 deselected in 91.86s (0:01:31)
+uv run python scripts/dump_openapi.py --check
+OpenAPI 快照检查通过
+cd apps/web && npx tsc --noEmit
+cd apps/web && npx vitest run
+
+ RUN  v5.1.2 /ai_agent/ziya/apps/web
+
+
+ Test Files  17 passed (17)
+      Tests  49 passed (49)
+   Start at  12:53:11
+   Duration  4.28s (environment 43%, tests 31%, setup 14%, import 10%, transform 3%, worker 1%)
+
+cd apps/web && npx vite build
+vite v8.4.6 building client environment for production...
+transforming...
+✓ 259 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.52 kB │ gzip:   0.33 kB
+dist/assets/index-DafevAUd.css    5.62 kB │ gzip:   1.72 kB
+dist/assets/index-Bxtmoowu.js   466.61 kB │ gzip: 142.24 kB
+
+✓ built in 205ms
+CI 本地序列通过（真实浏览器 E2E/评测/冒烟/备份门禁待对应阶段落地）

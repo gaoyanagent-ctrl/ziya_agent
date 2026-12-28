@@ -1,0 +1,10 @@
+{
+  "tasks_by_status": {
+    "QUEUED": 1
+  },
+  "queue_depth_pending": 1,
+  "notifications_by_status": {},
+  "notification_failures_pending_retry": 0,
+  "schedules_disabled": 0,
+  "approvals_pending": 0
+}
