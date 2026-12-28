@@ -1,0 +1,72 @@
+/* Atlas Web 基础样式（W12 骨架）：移动优先，避免横向溢出（AT12 通过条件之一） */
+:root {
+  color-scheme: light;
+  --bg: #f9fafb;
+  --panel: #ffffff;
+  --ink: #111827;
+  --muted: #6b7280;
+  --accent: #2563eb;
+  --danger: #b91c1c;
+  --border: #e5e7eb;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+#root { min-height: 100vh; }
+.layout { max-width: 960px; margin: 0 auto; padding: 12px 16px 48px; }
+.topbar {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 10px 0; border-bottom: 1px solid var(--border); margin-bottom: 16px;
+}
+.topbar .brand { font-weight: 700; margin-right: auto; }
+.topbar a { color: var(--accent); text-decoration: none; padding: 4px 6px; border-radius: 6px; }
+.topbar a.active { background: #eff6ff; font-weight: 600; }
+.panel {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 10px; padding: 16px; margin-bottom: 16px;
+}
+.panel h2 { margin: 0 0 12px; font-size: 17px; }
+form .row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+label { font-size: 13px; color: var(--muted); }
+input, select, textarea, button {
+  font: inherit; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 8px; max-width: 100%;
+}
+button {
+  background: var(--accent); color: #fff; border: none; cursor: pointer;
+  min-height: 40px;
+}
+button.secondary { background: #e5e7eb; color: var(--ink); }
+button.danger { background: var(--danger); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+.error { color: var(--danger); font-size: 13px; margin: 8px 0; }
+.muted { color: var(--muted); font-size: 13px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.badge {
+  display: inline-block; padding: 2px 8px; border-radius: 999px;
+  font-size: 12px; background: #e5e7eb;
+}
+.badge.terminal-ok { background: #dcfce7; color: #166534; }
+.badge.terminal-bad { background: #fee2e2; color: #991b1b; }
+.badge.running { background: #dbeafe; color: #1e40af; }
+ul.events { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; }
+ul.events li { padding: 6px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
+ul.events .seq { color: var(--muted); margin-right: 6px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.login-wrap { max-width: 380px; margin: 10vh auto 0; }
+.file-list { list-style: none; margin: 0; padding: 0; }
+.file-list li {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 8px 4px; border-bottom: 1px solid var(--border);
+}
+.file-list .grow { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+@media (min-width: 720px) {
+  form .row.inline { flex-direction: row; align-items: center; gap: 12px; }
+}
