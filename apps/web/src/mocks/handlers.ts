@@ -194,7 +194,6 @@ const notificationState: { current: typeof notificationFixture } = {
   current: { ...notificationFixture },
 };
 
-
 export const lessonFixture = {
   lesson_id: "23232323-2323-4323-8323-232323232323",
   project_id: "33333333-3333-4333-8333-333333333333",
@@ -248,7 +247,233 @@ export const lessonFixture = {
 
 const lessonState = { current: structuredClone(lessonFixture) };
 
+// ---- W16 模型配置（有状态夹具） ----
+
+export interface MockModelProvider extends Record<string, unknown> {
+  provider_id: string;
+  kind: "private_net" | "cloud";
+  base_url: string;
+  models: string[];
+  api_key_file: string;
+  quality_score: number;
+  available: boolean;
+  price: Record<string, unknown> | null;
+  simulated: boolean;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export const modelProviderFixtures: MockModelProvider[] = [
+  {
+    provider_id: "spark",
+    kind: "private_net",
+    base_url: "https://myllmapi.naturedao.tech",
+    models: ["emerald"],
+    api_key_file: "~/.codex/emerald.key",
+    quality_score: 8.0,
+    available: true,
+    price: null,
+    simulated: false,
+    notes: "私有出口（myllmapi）",
+    created_at: "2026-12-28T00:00:00+00:00",
+    updated_at: "2026-12-28T00:00:00+00:00",
+  },
+  {
+    provider_id: "commercial-sim",
+    kind: "cloud",
+    base_url: "https://commercial-sim.example.invalid",
+    models: ["commercial-sim-1"],
+    api_key_file: "",
+    quality_score: 6.0,
+    available: true,
+    price: null,
+    simulated: true,
+    notes: "HTTP 模拟器（诚实标记）",
+    created_at: "2026-12-28T00:00:00+00:00",
+    updated_at: "2026-12-28T00:00:00+00:00",
+  },
+];
+
+const modelState = {
+  providers: modelProviderFixtures.map((item) => ({ ...item })),
+  routes: [] as Array<{ purpose: string; provider_id: string; model_id: string | null }>,
+  log: [
+    { ts: "2026-12-28T02:00:00+00:00", purpose: "chat", provider_id: "spark", model_id: "emerald" },
+  ] as Array<Record<string, unknown>>,
+};
+
+export function resetModelState() {
+  modelState.providers = modelProviderFixtures.map((item) => ({ ...item }));
+  modelState.routes = [];
+  modelState.log = [
+    {
+      ts: "2026-12-28T02:00:00+00:00",
+      purpose: "chat",
+      provider_id: "spark",
+      model_id: "emerald",
+    },
+  ];
+}
+
+const DEFAULT_PURPOSES_MOCK = ["chat", "research", "knowledge", "build", "learn", "summary", "notify"];
+
+export const modelHandlers = [
+  http.get("/api/v1/models/providers", () => HttpResponse.json({ providers: modelState.providers })),
+  http.post("/api/v1/models/providers", async ({ request }) => {
+    if (!request.headers.get("Idempotency-Key")) {
+      return HttpResponse.json(
+        {
+          code: "IDEMPOTENCY_KEY_REQUIRED",
+          message: "创建供应商必须携带 Idempotency-Key 头",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 400 },
+      );
+    }
+    const body = (await request.json()) as Record<string, unknown>;
+    const providerId = String(body["provider_id"] ?? "");
+    if (modelState.providers.some((item) => item.provider_id === providerId)) {
+      return HttpResponse.json(
+        {
+          code: "PROVIDER_EXISTS",
+          message: "供应商 id 已存在",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 409 },
+      );
+    }
+    const created: MockModelProvider = {
+      provider_id: providerId,
+      kind: (body["kind"] === "private_net" ? "private_net" : "cloud") as "private_net" | "cloud",
+      base_url: String(body["base_url"] ?? ""),
+      models: (body["models"] ?? []) as string[],
+      api_key_file: String(body["api_key_file"] ?? ""),
+      quality_score: Number(body["quality_score"] ?? 0),
+      available: body["available"] === undefined ? true : Boolean(body["available"]),
+      price: (body["price"] ?? null) as Record<string, unknown> | null,
+      simulated: Boolean(body["simulated"] ?? false),
+      notes: String(body["notes"] ?? ""),
+      created_at: "2026-12-28T03:00:00+00:00",
+      updated_at: "2026-12-28T03:00:00+00:00",
+    };
+    modelState.providers = [...modelState.providers, created];
+    return HttpResponse.json(created, { status: 201 });
+  }),
+  http.patch("/api/v1/models/providers/:providerId", async ({ request, params }) => {
+    const body = (await request.json()) as Record<string, unknown>;
+    const providerId = String(params["providerId"]);
+    const index = modelState.providers.findIndex((item) => item.provider_id === providerId);
+    if (index < 0) {
+      return HttpResponse.json(
+        {
+          code: "PROVIDER_NOT_FOUND",
+          message: "供应商不存在或不可见",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 404 },
+      );
+    }
+    const updated = { ...modelState.providers[index], ...body };
+    modelState.providers = modelState.providers.map((item, i) => (i === index ? updated : item));
+    return HttpResponse.json(updated);
+  }),
+  http.delete("/api/v1/models/providers/:providerId", ({ params }) => {
+    const providerId = String(params["providerId"]);
+    if (modelState.routes.some((route) => route.provider_id === providerId)) {
+      return HttpResponse.json(
+        {
+          code: "PROVIDER_IN_USE",
+          message: "供应商被用途路由引用",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 409 },
+      );
+    }
+    modelState.providers = modelState.providers.filter((item) => item.provider_id !== providerId);
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.get("/api/v1/models/routes", () => HttpResponse.json({ routes: modelState.routes })),
+  http.put("/api/v1/models/routes", async ({ request }) => {
+    const body = (await request.json()) as Record<string, unknown>;
+    const providerId = String(body["provider_id"] ?? "");
+    const provider = modelState.providers.find((item) => item.provider_id === providerId);
+    if (!provider) {
+      return HttpResponse.json(
+        {
+          code: "PROVIDER_NOT_FOUND",
+          message: "供应商不存在或不可见",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 404 },
+      );
+    }
+    const modelId = body["model_id"] == null ? null : String(body["model_id"]);
+    if (modelId !== null && !provider.models.includes(modelId)) {
+      return HttpResponse.json(
+        {
+          code: "MODEL_NOT_LISTED",
+          message: "model_id 不在供应商的模型列表中",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 422 },
+      );
+    }
+    const route = { purpose: String(body["purpose"] ?? ""), provider_id: providerId, model_id: modelId };
+    modelState.routes = [...modelState.routes.filter((item) => item.purpose !== route.purpose), route];
+    return HttpResponse.json(route);
+  }),
+  http.delete("/api/v1/models/routes/:purpose", ({ params }) => {
+    const purpose = String(params["purpose"]);
+    if (!modelState.routes.some((route) => route.purpose === purpose)) {
+      return HttpResponse.json(
+        {
+          code: "ROUTE_NOT_FOUND",
+          message: "用途路由不存在",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 404 },
+      );
+    }
+    modelState.routes = modelState.routes.filter((route) => route.purpose !== purpose);
+    return new HttpResponse(null, { status: 204 });
+  }),
+  http.get("/api/v1/models/effective", () =>
+    HttpResponse.json({
+      routes: DEFAULT_PURPOSES_MOCK.map((purpose) => {
+        const route = modelState.routes.find((item) => item.purpose === purpose);
+        const provider = route
+          ? modelState.providers.find((item) => item.provider_id === route.provider_id)
+          : undefined;
+        return {
+          purpose,
+          provider_id: route?.provider_id ?? null,
+          model_id: route?.model_id ?? null,
+          provider_available: provider ? provider.available : null,
+          provider_kind: provider ? provider.kind : null,
+        };
+      }),
+    }),
+  ),
+  http.get("/api/v1/models/routing-log", () => HttpResponse.json({ entries: modelState.log })),
+];
+
 export const handlers = [
+  ...modelHandlers,
   http.post("/api/v1/sessions", async () => {
     return HttpResponse.json({ session: sessionFixture, csrf_token: CSRF });
   }),
@@ -493,4 +718,5 @@ export const handlers = [
       lesson: lessonState.current,
     });
   }),
+
 ];

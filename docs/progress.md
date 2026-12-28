@@ -1,9 +1,9 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** W00–W14 与 W13 全部完成；W15 发布验收包已交付
-（docs/acceptance/W15-release.md，开发预览 v0.1.0-preview）。生产切换与
-E01–E06 用户验收待用户授权。
+**当前阶段** W00–W15 全部完成；W16 模型配置功能已交付（用户 2026-12-28
+提出需求：接入各种模型、对应不同用途）。生产切换与 E01–E06 用户验收
+待用户授权。
 
 ## 阶段状态
 
@@ -36,6 +36,7 @@ E01–E06 用户验收待用户授权。
 | W08 | 调研与浏览器 | W03、W04、W07、W09 | ✅ 完成 | 验收记录 docs/acceptance/W08-AT08.md；ADR-0012；搜索 API 未授权（#7）与真实浏览器（#26）模拟先行，子图 Worker 挂接待落地（#27） |
 | W14 | 学习助手 | W03、W06、W09 | ✅ 完成 | 验收记录 docs/acceptance/W14-AT14.md；ADR-0014；图编排挂接待落地（#29） |
 | W15 | 发布与验收 | W01–W14 | ✅ 交付包完成 | docs/acceptance/W15-release.md（AT/E/Q 汇总 + 发布回滚 + 交付清单）；用户验收与生产切换待授权 |
+| W16 | 模型配置（M04 扩展） | W04 | ✅ 完成 | 验收记录 docs/acceptance/W16-AT16.md；ADR-0016；供应商管理 + 用途路由 + 路由日志 + ModelsPage 真实接入；worker 运行时消费待图编排批次（#31） |
 
 ## W00 阶段报告（2026-12-27）
 
@@ -442,8 +443,34 @@ E01–E06 旅程状态、Q 门禁状态、发布/回滚步骤、交付清单、�
 **回归**：W15 无代码变更（纯文档/标签）；最近回归证据
  docs/acceptance/evidence/2026-12-28-W13-regression.log（make ci 全绿）。
 
+## W16 阶段报告（2026-12-28）
+
+**需求来源**：用户看到「模型」诚实占位页后提出「要有一个完整的模型配置的
+功能，方便接入各种模型，对应不同的用途」。开工单 W16（M04 扩展）。
+
+**交付物**：领域校验（atlas/domain/model_config.py）、存储（迁移 0011：
+app.model_providers / app.model_routes）+ 端口与仓储（atlas/ports/model_config.py、
+atlas/adapters/model_config/repository.py）、应用服务（bootstrap 种子引导 /
+CRUD / 路由校验 / 路由日志 / provider_specs）、API（apps/api/routers/models.py，
+契约快照与前端类型已再生成）、前端 ModelsPage 真实页面（替换 W12 占位：
+供应商列表/新增编辑/启停/删除二次确认 + 用途路由编辑器 + 生效视图 + 路由
+日志 + 诚实说明）+ MSW 有状态夹具，单元 14 项 + 集成 14 项 + web 6 项，
+验收记录 W16-AT16.md，ADR-0016。
+
+**结论**：
+1. 供应商接入不再改文件重启：表空时受信 JSON 引导导入（spark/commercial-sim），
+   此后 DB 为准；创建幂等（Idempotency-Key）、删除被引用供应商 409 阻断。
+2. 安全零降级：密钥只存/只显文件路径，API 与页面绝不读取内容；路由是偏好，
+   隐私出口边界（W04 冻结口径）不可绕过；CSRF/同源/鉴权全口径复测通过。
+3. 诚实标记：worker 按用途路由运行时消费待图编排批次（issues.md #31，与
+   #22/#23/#24/#27/#29 同批）；契约测试仍走 CLI 门控（ATLAS_SPARK_CONTRACT=1）。
+
+**回归**：make ci 全绿（单元 458 / 迁移 3 / 集成 130 / web 54 / contract-check /
+密钥扫描）；证据 docs/acceptance/evidence/2026-12-28-W16-regression.log。
+
 ## 更新日志
 
+- 2026-12-28 W16 模型配置功能交付：供应商管理 + 用途路由 + 路由日志 + ModelsPage 真实接入（ADR-0016；AT16 验收通过）
 - 2026-12-28：W15 发布验收包交付（发布汇总 + v0.1.0-preview 开发预览标签）；
   W00–W15 全部工单处置完毕；生产切换与用户验收待授权。
 - 2026-12-28：W13 运维与评测完成（M13，AT13 通过：备份恢复演练真实容器

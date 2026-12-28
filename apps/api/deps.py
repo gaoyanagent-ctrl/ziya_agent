@@ -15,6 +15,10 @@ from atlas.adapters.knowledge.repository import SqlMemoryRepository
 from atlas.adapters.knowledge.shiye_mcp import ShiyeMcpSource
 from atlas.adapters.knowledge.unavailable import UnavailableKnowledgeSource
 from atlas.adapters.learning.repository import SqlLessonRepository
+from atlas.adapters.model_config.repository import (
+    SqlModelProviderRepository,
+    SqlModelRouteRepository,
+)
 from atlas.adapters.repositories import (
     SqlApprovalRepository,
     SqlArtifactRepository,
@@ -38,6 +42,7 @@ from atlas.application.artifact import ArtifactService
 from atlas.application.auth import AuthError, AuthService
 from atlas.application.knowledge import KnowledgeService
 from atlas.application.learning import LearningService
+from atlas.application.model_config import ModelConfigService
 from atlas.application.project import ProjectService
 from atlas.application.scheduling import NotificationService, ScheduleService
 from atlas.application.task import TaskService
@@ -58,6 +63,7 @@ class RequestScope:
     knowledge: KnowledgeService
     schedules: ScheduleService
     lessons: LearningService
+    models: ModelConfigService
     notifications: NotificationService
     trace_id: str
 
@@ -157,6 +163,15 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             clock=state.clock,
             db=db,
         )
+        model_config_service = ModelConfigService(
+            providers=SqlModelProviderRepository(db),
+            routes=SqlModelRouteRepository(db),
+            idempotency=SqlIdempotencyRepository(db),
+            providers_config_path=state.settings.model_providers_config,
+            routing_log_path=state.settings.model_routing_log_path,
+            clock=state.clock,
+            db=db,
+        )
         yield RequestScope(
             settings=state.settings,
             db=db,
@@ -168,6 +183,7 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             knowledge=knowledge_service,
             schedules=schedule_service,
             lessons=lesson_service,
+            models=model_config_service,
             notifications=notification_service,
             trace_id=getattr(request.state, "trace_id", ""),
         )
