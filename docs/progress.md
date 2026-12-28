@@ -1,8 +1,8 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** S1/S2 完成 → S3 进行中：W09 沙箱已完成（2026-12-28，夹具级真实 Docker 验证），
-下一步 W06 知识 → W11 调度 → W08 调研/浏览器 → W12 完整 → W14 学习 → W13 汇总 → W15 发布。
+**当前阶段** S1/S2 完成 → S3 进行中：W09 沙箱、W06 知识已完成（2026-12-28），
+下一步 W11 调度 → W08 调研/浏览器 → W12 完整 → W14 学习 → W13 汇总 → W15 发布。
 
 ## 阶段状态
 
@@ -11,7 +11,7 @@
 | S0 可行性 | W00 环境核查与基线 | ✅ 完成（2026-12-27） |
 | S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ✅ 完成（W01/W02 2026-12-27；W10/W12 骨架/W13 起步 2026-12-28） |
 | S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | ✅ 完成（W05/W03/W04/W07 均 2026-12-28） |
-| S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 🔄 进行中（W09 ✅ 完成 2026-12-28） |
+| S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 🔄 进行中（W09/W06 ✅ 完成 2026-12-28） |
 | S4 用户工作流 | W12 完整、W14 学习助手 | 未开始 |
 | S5 交付 | W13 汇总、W15 发布验收 | 未开始 |
 
@@ -30,7 +30,7 @@
 | W04 | 模型网关 | W01、W05 端口 | ✅ 完成 | 验收记录 docs/acceptance/W04-AT04.md；ADR-0007；能力探测报告 + 路由日志样例；Spark 四项真实通过 |
 | W07 | 工具与技能 | W05、W10 | ✅ 完成 | 验收记录 docs/acceptance/W07-AT07.md；ADR-0008；版本清单 docs/examples/w07-skills-version-manifest.json；四示例技能 + MCP 假服务审核门 |
 | W11 | 调度与通知 | W02、W05 | 待开始 | |
-| W06 | 知识与记忆 | W04、W05、W10 | 待开始 | 拾页写路径未验证，需专用令牌 |
+| W06 | 知识与记忆 | W04、W05、W10 | ✅ 完成 | 验收记录 docs/acceptance/W06-AT06.md；ADR-0010；拾页写路径真实联调通过（恰好一条可丢弃笔记） |
 | W09 | 开发与沙箱 | W03、W07、W10 | ✅ 完成 | 验收记录 docs/acceptance/W09-AT09.md；ADR-0009；五夹具真实 Docker 验证；真实隔离节点待 issue #6 |
 | W08 | 调研与浏览器 | W03、W04、W07、W09 | 待开始 | 搜索 API 未授权，模拟先行 |
 | W14 | 学习助手 | W03、W06、W09 | 待开始 | |
@@ -283,8 +283,46 @@ timeout-demo、net-probe、path-probe、flaky-demo 两轮修复），构建服�
 **回归**：make ci 全绿（单元 358 / 集成 82 / web 13 / 迁移 3 / contract-check / 密钥扫描）；
 证据：docs/acceptance/evidence/2026-12-28-W09-regression.log。
 
+## W06 阶段报告（2026-12-28）
+
+**交付物**：知识领域层与端口（atlas/domain/knowledge.py：KnowledgeHit/引用解析/
+normalize_rev/MemoryState 状态机/NoteDraft/InboxNoteReceipt/SearchOutcome.model_context
+唯一出口；atlas/ports/knowledge.py：search/get_block/get_document/create_inbox_note +
+MemoryRepositoryPort），拾页 MCP 真实适配器（atlas/adapters/knowledge/shiye_mcp.py：
+streamable-http JSON-RPC、令牌文件路径读取、权限元数据保守映射），合成资料源与
+合成资料集（fixture_source.py + fixtures/knowledge/ 允许/禁止/权限缺失三篇），
+诚实拒绝回退（unavailable.py），知识服务（atlas/application/knowledge.py：检索管线
+20 条/去重/首轮 6 段、回读裁决、笔记草稿确认幂等、记忆生命周期），
+持久化（迁移 0008：app.memories；SqlMemoryRepository 写后提交），
+API（apps/api/routers/knowledge.py：/knowledge/search、/sources/{id}、/memories CRUD、
+笔记草稿/确认；CSRF/幂等/If-Match 纪律），联调探针（scripts/kb_write_probe.py），
+单元 22 项 + 集成 10 项（AT06，真实 PostgreSQL + 真实拾页写入联调），
+验收记录 W06-AT06.md，ADR-0010。
+
+**结论**：
+1. AT06 全部操作与通过条件验证：允许/禁止材料同关键词查询——受限段落未进入任何
+   模型（model_context 唯一出口守卫），允许引用可定位（get_block 回读一致），
+   修改版本回读提示「v1 → v2」并重新获取；批准保存测试摘要只创建一条
+   inbox=true、rag=false 笔记（服务层幂等 + 真实拾页写入联调 verify_count=1、
+   清理 deleted）；撤销记忆后重新查询不再召回。
+2. 拾页写路径首次真实验证（issue #5 处置）：令牌只以文件路径出现；tags 字符串类型
+   实测修正；kb:ask/kb_add_url 仍不启用（费用与外发需用户批准）。
+3. 安全边界不降级：知识源未配置 → KB_SOURCE_UNAVAILABLE 诚实拒绝，绝不以合成资料
+   冒充真实数据；权限元数据缺失 → processing_allowed 保守 False；API 全栈纪律
+   （401/403/404/409/幂等）经 TestClient 验证。
+4. 过程修复：事务纪律（仓储写后提交 + 测试会话 with 关闭，杜绝 idle-in-transaction
+   持锁，issue #21 同款教训）；草稿存储改 app.state 共享（单进程部署，多 worker
+   限制如实标记 ADR-0010 第 4 条）。
+
+**回归**：make ci 全绿（单元 380 / 集成 92 / web 13 / 迁移 3 / contract-check / 密钥扫描）；
+证据：docs/acceptance/evidence/2026-12-28-W06-regression.log。
+
 ## 更新日志
 
+- 2026-12-28：W06 知识与记忆完成（M06，AT06 代码级验收通过，拾页写路径真实联调
+  首次验证——恰好一条可丢弃笔记创建/回读/清理），feat/W06-knowledge 合并回 main；
+  ADR-0010 冻结（模型上下文唯一出口、检索管线、版本号裸格式、笔记幂等、记忆
+  状态机、事务纪律）；下一步 W11 调度。
 - 2026-12-28：W09 开发与沙箱完成（M09，AT09 代码级验收通过，五夹具真实 Docker 验证），
   feat/W09-sandbox 合并回 main；ADR-0009 冻结（夹具级隔离、诚实拒绝、限额、工作区模型、
   状态机与销毁纪律）；S3 开局，下一步 W06 知识。

@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "endpoint": "https://knowledge.naturedao.tech/mcp",
+  "note_title": "Atlas W06 联调可丢弃资料（可删除）",
+  "created": {
+    "doc_id": "a92628ac-4ca8-4742-b12f-f442f283bbc0",
+    "rev": "1",
+    "inbox": true,
+    "rag": false
+  },
+  "verify_count": 1,
+  "cleanup": "deleted"
+}

@@ -26,6 +26,7 @@ from apps.api.errors import ApiError
 from apps.api.routers import approvals as approvals_router
 from apps.api.routers import artifacts as artifacts_router
 from apps.api.routers import health, sessions, tasks
+from apps.api.routers import knowledge as knowledge_router
 from apps.api.routers import projects as projects_router
 from atlas.adapters.clock import SystemClock
 from atlas.adapters.db import make_engine, make_session_factory
@@ -149,6 +150,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.clock = SystemClock()
     # 成果文件卷（W10）：禁止经 HTTP 直接映射，下载一律走鉴权接口
     app.state.store = LocalObjectStore(settings.artifact_root)
+    # W06 笔记草稿与确认回执的进程内共享存储（单进程部署；多 worker 限制见 ADR-0010）
+    app.state.knowledge_draft_store = {}
+    app.state.knowledge_confirmed_store = {}
 
     setup_logging(settings.log_level)
     app.add_middleware(TraceMiddleware)
@@ -159,6 +163,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(approvals_router.router)
     app.include_router(artifacts_router.router)
     app.include_router(projects_router.router)
+    app.include_router(knowledge_router.router)
     app.include_router(health.probe_router)
     app.include_router(health.router)
 
