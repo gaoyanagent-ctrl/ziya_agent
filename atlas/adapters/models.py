@@ -103,6 +103,62 @@ class SkillPinRow(Base):
     )
 
 
+class BuildRunRow(Base):
+    """构建作业（W09 / M09）：状态、修复轮次、配额、诊断与测试报告。
+
+    失败保留记录（§M09）；task_id 可空（夹具预演路径可无任务行）。
+    ADR-0009。
+    """
+
+    __tablename__ = "build_runs"
+    __table_args__ = (
+        Index("ix_build_runs_task_created", "task_id", "created_at"),
+        Index("ix_build_runs_project_state", "project_id", "state"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.tasks.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    project_id: Mapped[str] = mapped_column(Text, nullable=False)
+    owner_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    image: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False)
+    repair_round: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    quota: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    diagnostics: Mapped[list] = mapped_column(JSONB, nullable=False)
+    test_report: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class SandboxDisposalRow(Base):
+    """沙箱销毁记录（W09 交付物）：临时环境销毁审计条目。"""
+
+    __tablename__ = "sandbox_disposals"
+    __table_args__ = (Index("ix_sandbox_disposals_job", "job_id"), {"schema": SCHEMA})
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    job_id: Mapped[str] = mapped_column(Text, nullable=False)
+    container: Mapped[str] = mapped_column(Text, nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class SessionRow(Base):
     __tablename__ = "sessions"
     __table_args__ = (
