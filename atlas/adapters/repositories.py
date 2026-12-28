@@ -405,6 +405,18 @@ class SqlTaskRepository:
         )
         return [self._to_record(r) for r in self._db.scalars(stmt)]
 
+    async def list_by_statuses(self, statuses: list[TaskStatus], limit: int) -> list[TaskRecord]:
+        """W11 通知同步：按状态集合扫描（不限 owner），updated_at 新者优先。"""
+        if not statuses:
+            return []
+        stmt = (
+            select(TaskRow)
+            .where(TaskRow.status.in_([s.value for s in statuses]))
+            .order_by(TaskRow.updated_at.desc(), TaskRow.id.asc())
+            .limit(limit)
+        )
+        return [self._to_record(r) for r in self._db.scalars(stmt)]
+
     async def lock_by_id(self, task_id: str) -> TaskRecord | None:
         """调度器内部用（W03 回收器）：不限 owner 锁定任务行。"""
         stmt = select(TaskRow).where(TaskRow.id == uuid.UUID(task_id)).with_for_update()

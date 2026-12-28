@@ -1,8 +1,8 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** S1/S2 完成 → S3 进行中：W09 沙箱、W06 知识已完成（2026-12-28），
-下一步 W11 调度 → W08 调研/浏览器 → W12 完整 → W14 学习 → W13 汇总 → W15 发布。
+**当前阶段** S1/S2 完成 → S3 进行中：W09 沙箱、W06 知识、W11 调度已完成
+（2026-12-28），下一步 W08 调研/浏览器 → W12 完整 → W14 学习 → W13 汇总 → W15 发布。
 
 ## 阶段状态
 
@@ -11,7 +11,7 @@
 | S0 可行性 | W00 环境核查与基线 | ✅ 完成（2026-12-27） |
 | S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ✅ 完成（W01/W02 2026-12-27；W10/W12 骨架/W13 起步 2026-12-28） |
 | S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | ✅ 完成（W05/W03/W04/W07 均 2026-12-28） |
-| S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 🔄 进行中（W09/W06 ✅ 完成 2026-12-28） |
+| S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 🔄 进行中（W09/W06/W11 ✅ 完成 2026-12-28，余 W08） |
 | S4 用户工作流 | W12 完整、W14 学习助手 | 未开始 |
 | S5 交付 | W13 汇总、W15 发布验收 | 未开始 |
 
@@ -29,7 +29,7 @@
 | W03 | 持久化执行 | W02 | ✅ 完成 | 验收记录 docs/acceptance/W03-AT03.md；ADR-0006；故障注入脚本 18/18；issue #20/#21 已修复 |
 | W04 | 模型网关 | W01、W05 端口 | ✅ 完成 | 验收记录 docs/acceptance/W04-AT04.md；ADR-0007；能力探测报告 + 路由日志样例；Spark 四项真实通过 |
 | W07 | 工具与技能 | W05、W10 | ✅ 完成 | 验收记录 docs/acceptance/W07-AT07.md；ADR-0008；版本清单 docs/examples/w07-skills-version-manifest.json；四示例技能 + MCP 假服务审核门 |
-| W11 | 调度与通知 | W02、W05 | 待开始 | |
+| W11 | 调度与通知 | W02、W05 | ✅ 完成 | 验收记录 docs/acceptance/W11-AT11.md；ADR-0011；AT11 全场景真实 PostgreSQL 验证 + worker 进程冒烟 |
 | W06 | 知识与记忆 | W04、W05、W10 | ✅ 完成 | 验收记录 docs/acceptance/W06-AT06.md；ADR-0010；拾页写路径真实联调通过（恰好一条可丢弃笔记） |
 | W09 | 开发与沙箱 | W03、W07、W10 | ✅ 完成 | 验收记录 docs/acceptance/W09-AT09.md；ADR-0009；五夹具真实 Docker 验证；真实隔离节点待 issue #6 |
 | W08 | 调研与浏览器 | W03、W04、W07、W09 | 待开始 | 搜索 API 未授权，模拟先行 |
@@ -317,8 +317,39 @@ API（apps/api/routers/knowledge.py：/knowledge/search、/sources/{id}、/memor
 **回归**：make ci 全绿（单元 380 / 集成 92 / web 13 / 迁移 3 / contract-check / 密钥扫描）；
 证据：docs/acceptance/evidence/2026-12-28-W06-regression.log。
 
+## W11 阶段报告（2026-12-28）
+
+**交付物**：调度领域契约（atlas/domain/scheduling.py：cron/IANA 时区校验、
+next_occurrences/missed_occurrences DST 纪律、fire_key、24h 补跑窗口、晨报模板）、
+调度端口与仓储（计划/触发/通知/Outbox，FOR UPDATE SKIP LOCKED + 唯一约束）、
+应用服务（ScheduleService CRUD/SchedulerService tick/上传事件/消息同步/通知重试/
+NotificationService）、调度入口 apps/scheduler/worker.py（15 秒循环 + --once）、
+迁移 0009（app.schedules/triggers/notifications/outbox）、API 路由
+（/api/v1/schedules 与 /api/v1/notifications）、单元 15 项 + 集成 13 项新增（AT11）、
+ADR-0011、验收记录 docs/acceptance/W11-AT11.md、契约快照 + 前端类型再生成。
+
+**结论**：
+1. AT11 全场景通过：上海 07:00 恰好一任务一触发、双调度器竞争（行锁 + fire_key
+   唯一约束兜底）、停机两天记跳过不建任务、窗口内只补最近一次、重复上传事件
+   去重、暂停不新增、渠道故障独立退避重试且业务任务数为 0、DST 缺口/回拨补测。
+2. 事务口径（ADR-0011 第 2 条）：触发 + 任务同提交（复用 TaskService 提交纪律），
+   next_at 推进独立提交；崩溃恢复由 fire_key 唯一约束闭合「每个触发键恰好一个任务」。
+3. 通知与业务彻底解耦：任务生命周期 → 站内消息（event_id 幂等）；外部推送可选，
+   未配置诚实标记不可达 + 指数退避，绝不重跑业务、绝不模拟冒充。
+4. 诚实标记：worker 常驻部署单元待运维阶段；上传事件与 W10 uploads 挂钩待后续
+   工单；渠道机制经测试替身验证（issue #25）。
+5. 踩坑记录：SQLAlchemy text() 中 :param::jsonb 双冒号解析冲突（改 CAST）；
+   测试欠账时刻计算须以 UTC 差核对（30h ≠ 6h，窗口判定差之毫厘）。
+
+**回归**：make ci 全绿（单元 395 / 集成 105 / web 13 / 迁移 3 / contract-check / 密钥扫描）；
+证据：docs/acceptance/evidence/2026-12-28-W11-regression.log。
+
 ## 更新日志
 
+- 2026-12-28：W11 调度与通知完成（M11，AT11 代码级验收通过：双调度器竞争、停机
+  补跑、重复上传、渠道故障、DST 补测全场景真实 PostgreSQL 验证 + worker 进程冒烟），
+  feat/W11-scheduling 合并回 main；ADR-0011 冻结（触发唯一性、事务口径、补跑语义、
+  DST 纪律、通知解耦、上传事件来源）；S3 余 W08 调研/浏览器。
 - 2026-12-28：W06 知识与记忆完成（M06，AT06 代码级验收通过，拾页写路径真实联调
   首次验证——恰好一条可丢弃笔记创建/回读/清理），feat/W06-knowledge 合并回 main；
   ADR-0010 冻结（模型上下文唯一出口、检索管线、版本号裸格式、笔记幂等、记忆
