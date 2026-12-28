@@ -75,7 +75,8 @@ def truncate_tables(engine: Engine) -> Iterator[None]:
                 "app.approvals, app.operations, app.heavy_slots, "
                 "app.artifacts, app.sources, app.skills, app.skill_pins, "
                 "app.build_runs, app.sandbox_disposals, app.memories, "
-                "app.schedules, app.triggers, app.notifications, app.outbox CASCADE"
+                "app.schedules, app.triggers, app.notifications, app.outbox, "
+                "app.lessons CASCADE"
             )
         )
     yield

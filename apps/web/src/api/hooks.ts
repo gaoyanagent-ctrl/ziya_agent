@@ -487,3 +487,150 @@ export function useRevokeSession() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["sessions"] }),
   });
 }
+
+/* ---- W14 学习助手（/api/v1/lessons） ---- */
+
+export interface LessonChapter {
+  chapter_id: string;
+  title: string;
+  goal: string;
+  example: string;
+  exercise: string;
+  exercise_kind: 'objective' | 'open';
+  reference_answer: string;
+  rubric: string[];
+  uncertain: string;
+}
+
+export interface LessonAttempt {
+  attempt_no: number;
+  chapter_id: string;
+  answer: string;
+  correct: boolean | null;
+  feedback: string;
+  at: string;
+}
+
+export interface LessonProgress {
+  schema_version: string;
+  current_chapter_id: string | null;
+  chapter_states: Record<string, string>;
+  attempts: LessonAttempt[];
+  pending_change?: Record<string, unknown> | null;
+  remapped_reset?: string[];
+}
+
+export interface LessonItem {
+  lesson_id: string;
+  project_id: string;
+  material_name: string;
+  material_rev: number;
+  fingerprint: string;
+  status: string;
+  chapters: LessonChapter[];
+  progress: LessonProgress;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface MaterialChangeView {
+  added: string[];
+  removed: string[];
+  changed: string[];
+  mapping: Record<string, string | null>;
+  requires_confirmation: boolean;
+}
+
+export function useLessons(projectId?: string) {
+  return useQuery({
+    queryKey: ['lessons', projectId ?? 'all'],
+    queryFn: () =>
+      apiRequest<{ items: LessonItem[] }>(
+        '/api/v1/lessons' + (projectId ? '?project_id=' + encodeURIComponent(projectId) : ''),
+      ),
+  });
+}
+
+export function useImportLesson() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      project_id: string;
+      material_name: string;
+      filename: string;
+      content: string;
+    }) =>
+      apiRequest<LessonItem>('/api/v1/lessons', {
+        method: 'POST',
+        body,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['lessons'] }),
+  });
+}
+
+export function useLesson(lessonId: string | undefined) {
+  return useQuery({
+    queryKey: ['lesson', lessonId],
+    queryFn: () =>
+      apiRequest<LessonItem>('/api/v1/lessons/' + encodeURIComponent(lessonId ?? '')),
+    enabled: Boolean(lessonId),
+  });
+}
+
+export interface AnswerResult {
+  correct: boolean | null;
+  feedback: string;
+  attempt_no: number;
+  lesson: LessonItem;
+}
+
+export function useAnswerLesson(lessonId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { chapter_id: string; answer: string }) =>
+      apiRequest<AnswerResult>('/api/v1/lessons/' + encodeURIComponent(lessonId) + '/answers', {
+        method: 'POST',
+        body,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['lesson', lessonId] }),
+  });
+}
+
+export function useLessonProgress(lessonId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { action: 'skip' | 'restudy' | 'complete'; chapter_id?: string }) =>
+      apiRequest<LessonItem>('/api/v1/lessons/' + encodeURIComponent(lessonId) + '/progress', {
+        method: 'POST',
+        body,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['lesson', lessonId] }),
+  });
+}
+
+export function useReplaceMaterial(lessonId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { filename: string; content: string }) =>
+      apiRequest<{ change: MaterialChangeView; lesson: LessonItem }>(
+        '/api/v1/lessons/' + encodeURIComponent(lessonId) + '/material',
+        { method: 'POST', body, idempotencyKey: crypto.randomUUID() },
+      ),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['lesson', lessonId] }),
+  });
+}
+
+export function useConfirmMapping(lessonId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiRequest<{ lesson: LessonItem; reset: string[] }>(
+        '/api/v1/lessons/' + encodeURIComponent(lessonId) + '/confirm-mapping',
+        { method: 'POST', body: {}, idempotencyKey: crypto.randomUUID() },
+      ),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['lesson', lessonId] }),
+  });
+}

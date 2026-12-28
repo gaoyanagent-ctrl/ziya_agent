@@ -27,6 +27,7 @@ from apps.api.routers import approvals as approvals_router
 from apps.api.routers import artifacts as artifacts_router
 from apps.api.routers import health, sessions, tasks
 from apps.api.routers import knowledge as knowledge_router
+from apps.api.routers import lessons as lessons_router
 from apps.api.routers import notifications as notifications_router
 from apps.api.routers import projects as projects_router
 from apps.api.routers import schedules as schedules_router
@@ -167,6 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(projects_router.router)
     app.include_router(knowledge_router.router)
     app.include_router(schedules_router.router)
+    app.include_router(lessons_router.router)
     app.include_router(notifications_router.router)
     app.include_router(health.probe_router)
     app.include_router(health.router)

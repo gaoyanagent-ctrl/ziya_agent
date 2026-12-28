@@ -194,6 +194,60 @@ const notificationState: { current: typeof notificationFixture } = {
   current: { ...notificationFixture },
 };
 
+
+export const lessonFixture = {
+  lesson_id: "23232323-2323-4323-8323-232323232323",
+  project_id: "33333333-3333-4333-8333-333333333333",
+  material_name: "Python 入门",
+  material_rev: 1,
+  fingerprint: "f".repeat(64),
+  status: "active",
+  chapters: [
+    {
+      chapter_id: "ch-001-第一章 变量与类型",
+      title: "第一章 变量与类型",
+      goal: "理解 Python 基础变量与类型",
+      example: "x = 42",
+      exercise: "表达式 2 ** 10 的值是多少？",
+      exercise_kind: "objective",
+      reference_answer: "",
+      rubric: [],
+      uncertain: "",
+    },
+    {
+      chapter_id: "ch-002-第二章 条件与循环",
+      title: "第二章 条件与循环",
+      goal: "掌握 if/for 的基本用法",
+      example: "for i in range(3): print(i)",
+      exercise: "range(3) 依次输出哪三个数？",
+      exercise_kind: "objective",
+      reference_answer: "",
+      rubric: [],
+      uncertain: "",
+    },
+  ],
+  progress: {
+    schema_version: "w14-1",
+    current_chapter_id: "ch-001-第一章 变量与类型",
+    chapter_states: {
+      "ch-001-第一章 变量与类型": "in_progress",
+      "ch-002-第二章 条件与循环": "not_started",
+    },
+    attempts: [] as Array<{
+      attempt_no: number;
+      chapter_id: string;
+      answer: string;
+      correct: boolean | null;
+      feedback: string;
+      at: string;
+    }>,
+  },
+  created_at: "2026-12-28T00:00:00+00:00",
+  updated_at: "2026-12-28T00:00:00+00:00",
+};
+
+const lessonState = { current: structuredClone(lessonFixture) };
+
 export const handlers = [
   http.post("/api/v1/sessions", async () => {
     return HttpResponse.json({ session: sessionFixture, csrf_token: CSRF });
@@ -372,4 +426,71 @@ export const handlers = [
     return HttpResponse.json({ ...scheduleFixture, ...body });
   }),
   http.delete("/api/v1/schedules/:scheduleId", () => new HttpResponse(null, { status: 204 })),
+  http.get("/api/v1/lessons", () =>
+    HttpResponse.json({ items: [lessonState.current] }),
+  ),
+  http.get("/api/v1/lessons/:lessonId", () => HttpResponse.json(lessonState.current)),
+  http.post("/api/v1/lessons", async ({ request }) => {
+    if (!request.headers.get("Idempotency-Key")) {
+      return HttpResponse.json(
+        {
+          code: "IDEMPOTENCY_KEY_REQUIRED",
+          message: "导入材料必须携带 Idempotency-Key 头",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 400 },
+      );
+    }
+    const body = (await request.json()) as Record<string, unknown>;
+    lessonState.current = {
+      ...lessonState.current,
+      material_name: String(body["material_name"] ?? lessonState.current.material_name),
+    };
+    return HttpResponse.json(lessonState.current, { status: 201 });
+  }),
+  http.post("/api/v1/lessons/:lessonId/answers", async ({ request }) => {
+    if (!request.headers.get("Idempotency-Key")) {
+      return HttpResponse.json(
+        {
+          code: "IDEMPOTENCY_KEY_REQUIRED",
+          message: "提交答案必须携带 Idempotency-Key 头",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 400 },
+      );
+    }
+    const body = (await request.json()) as { chapter_id?: string; answer?: string };
+    const correct = body.answer === "1024";
+    const attempts = [
+      ...lessonState.current.progress.attempts,
+      {
+        attempt_no: lessonState.current.progress.attempts.length + 1,
+        chapter_id: body.chapter_id ?? "",
+        answer: body.answer ?? "",
+        correct,
+        feedback: correct ? "回答正确。" : "回答不正确。参考答案：1024",
+        at: "2026-12-28T03:00:00+00:00",
+      },
+    ];
+    lessonState.current = {
+      ...lessonState.current,
+      progress: {
+        ...lessonState.current.progress,
+        attempts,
+        current_chapter_id: correct
+          ? "ch-002-第二章 条件与循环"
+          : lessonState.current.progress.current_chapter_id,
+      },
+    };
+    return HttpResponse.json({
+      correct,
+      feedback: correct ? "回答正确。" : "回答不正确。参考答案：1024",
+      attempt_no: attempts.length,
+      lesson: lessonState.current,
+    });
+  }),
 ];

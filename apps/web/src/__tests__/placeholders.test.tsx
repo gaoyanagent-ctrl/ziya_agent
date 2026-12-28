@@ -2,16 +2,10 @@
 
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { LearnPage, ModelsPage, SkillsPage } from '../pages/PlaceholderPages';
+import { ModelsPage, SkillsPage } from '../pages/PlaceholderPages';
 import { renderPage } from './helpers';
 
 describe('诚实占位页', () => {
-  it('学习页标注未接入并说明 W14 计划', () => {
-    renderPage(<LearnPage />, '/learn');
-    expect(screen.getByText('未接入')).toBeInTheDocument();
-    expect(screen.getByText(/W14/)).toBeInTheDocument();
-  });
-
   it('技能页标注未接入', () => {
     renderPage(<SkillsPage />, '/skills');
     expect(screen.getByText('未接入')).toBeInTheDocument();
