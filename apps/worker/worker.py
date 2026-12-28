@@ -61,6 +61,7 @@ from atlas.domain.policy import (
 from atlas.domain.task import TaskStatus
 from atlas.graphs import registry
 from atlas.graphs.checkpoints import make_checkpointer
+from atlas.graphs.graph import register_default
 from atlas.graphs.limits import DEFAULT_LIMITS, Limits
 from atlas.graphs.planning import derive_plan
 from atlas.graphs.runtime import (
@@ -73,6 +74,10 @@ from atlas.graphs.runtime import (
 from atlas.graphs.tools import TOOLS
 from atlas.ports.auth import Clock
 from atlas.ports.execution import LeaseClaim
+
+#: Worker 独立进程：显式注册默认图版本（否则注册表为空，任务将诚实失败
+#: GRAPH_VERSION_UNSUPPORTED）。导入 graph 模块即触发注册，此处显式调用保证幂等。
+register_default()
 
 #: W03 假工具提案版本（真实工具版本治理随 W07）
 FAKE_TOOL_VERSION = "w03-fake-1"
