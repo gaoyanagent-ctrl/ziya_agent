@@ -634,3 +634,140 @@ export function useConfirmMapping(lessonId: string) {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['lesson', lessonId] }),
   });
 }
+
+// ---- W16 模型配置 ----
+
+export interface ModelProviderItem {
+  provider_id: string;
+  kind: "private_net" | "cloud";
+  base_url: string;
+  models: string[];
+  api_key_file: string;
+  quality_score: number;
+  available: boolean;
+  price: Record<string, unknown> | null;
+  simulated: boolean;
+  notes: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ModelProviderCreateBody {
+  provider_id: string;
+  kind: "private_net" | "cloud";
+  base_url: string;
+  models: string[];
+  api_key_file?: string;
+  quality_score?: number;
+  available?: boolean;
+  price?: Record<string, unknown> | null;
+  simulated?: boolean;
+  notes?: string;
+}
+
+export interface ModelRouteItem {
+  purpose: string;
+  provider_id: string;
+  model_id: string | null;
+}
+
+export interface EffectiveRouteItem {
+  purpose: string;
+  provider_id: string | null;
+  model_id: string | null;
+  provider_available: boolean | null;
+  provider_kind: string | null;
+}
+
+export interface RoutingLogEntry {
+  ts?: string;
+  purpose?: string;
+  provider_id?: string;
+  model_id?: string | null;
+  [key: string]: unknown;
+}
+
+export function useModelProviders() {
+  return useQuery({
+    queryKey: ["models", "providers"],
+    queryFn: () => apiRequest<{ providers: ModelProviderItem[] }>("/api/v1/models/providers"),
+  });
+}
+
+export function useCreateModelProvider() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ModelProviderCreateBody) =>
+      apiRequest<ModelProviderItem>("/api/v1/models/providers", {
+        method: "POST",
+        body,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["models"] }),
+  });
+}
+
+export function useUpdateModelProvider() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { providerId: string; patch: Partial<ModelProviderCreateBody> }) =>
+      apiRequest<ModelProviderItem>("/api/v1/models/providers/" + encodeURIComponent(body.providerId), {
+        method: "PATCH",
+        body: body.patch,
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["models"] }),
+  });
+}
+
+export function useDeleteModelProvider() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (providerId: string) =>
+      apiRequest<void>("/api/v1/models/providers/" + encodeURIComponent(providerId), {
+        method: "DELETE",
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["models"] }),
+  });
+}
+
+export function useModelRoutes() {
+  return useQuery({
+    queryKey: ["models", "routes"],
+    queryFn: () => apiRequest<{ routes: ModelRouteItem[] }>("/api/v1/models/routes"),
+  });
+}
+
+export function useUpsertModelRoute() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { purpose: string; provider_id: string; model_id?: string | null }) =>
+      apiRequest<ModelRouteItem>("/api/v1/models/routes", { method: "PUT", body }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["models"] }),
+  });
+}
+
+export function useDeleteModelRoute() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (purpose: string) =>
+      apiRequest<void>("/api/v1/models/routes/" + encodeURIComponent(purpose), {
+        method: "DELETE",
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["models"] }),
+  });
+}
+
+export function useEffectiveRoutes() {
+  return useQuery({
+    queryKey: ["models", "effective"],
+    queryFn: () => apiRequest<{ routes: EffectiveRouteItem[] }>("/api/v1/models/effective"),
+  });
+}
+
+export function useModelRoutingLog(limit = 50) {
+  return useQuery({
+    queryKey: ["models", "routing-log", limit],
+    queryFn: () =>
+      apiRequest<{ entries: RoutingLogEntry[] }>("/api/v1/models/routing-log?limit=" + limit),
+  });
+}
