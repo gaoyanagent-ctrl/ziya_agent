@@ -306,14 +306,30 @@ class AtlasWorker:
                 intent_version="w03-1",
             )
             operation = result.operation
-            state_value = (
-                operation.state.value if hasattr(operation.state, "value") else str(operation.state)
+            # W03 假工具回执：模拟外发走完整账本（PREPARED→DISPATCHED→CONFIRMED）。
+            # 诚实标记：simulated=True；真实工具回执查询随 W07 落地。
+            await approvals.mark_dispatched(
+                owner_id=str(context.get("owner_id", "")),
+                task_id=str(context.get("task_id", "")),
+                op_key=operation.op_key,
+            )
+            receipt = {
+                "status": "sent",
+                "external_id": "w03-fake-" + operation.op_key[:12],
+                "simulated": True,
+            }
+            await approvals.confirm(
+                owner_id=str(context.get("owner_id", "")),
+                task_id=str(context.get("task_id", "")),
+                op_key=operation.op_key,
+                receipt=receipt,
             )
             return {
                 "tool": operation.tool,
                 "operation_id": operation.id,
-                "operation_state": state_value,
+                "operation_state": "CONFIRMED",
                 "created": result.created,
+                "simulated": True,
             }
 
         runtime = GraphRuntime(
@@ -347,8 +363,8 @@ class AtlasWorker:
 
         heartbeat_task = asyncio.create_task(self._heartbeat_loop(claim, heavy_held))
         try:
-            snap = await self._checkpointer.aget_tuple(config)
-            if snap is None:
+            state_snapshot = await graph.aget_state(config)
+            if not state_snapshot.values:
                 initial = {
                     "task_id": claim.task.id,
                     "run_id": claim.run.id,
@@ -369,7 +385,7 @@ class AtlasWorker:
             else:
                 # 恢复：刷新活跃时间预算（等待人工不占活跃时间，§3.2 第 5 条）；
                 # 中断挂起时用服务端生成的恢复消息（客户端不得传入任意图状态）
-                pending = snap.next or ()
+                pending = state_snapshot.next or ()
                 if "interrupt_wait" in pending or "approval_check" in pending:
                     resume_value = await self._build_resume_value(db, claim)
                     final = await graph.ainvoke(
@@ -381,6 +397,12 @@ class AtlasWorker:
                     )
                 else:
                     final = await graph.ainvoke(None, config)
+            # LangGraph 1.x 中断语义：ainvoke 返回结果携带 __interrupt__（不抛异常）
+            if isinstance(final, dict) and "__interrupt__" in final:
+                if heavy_held["value"]:
+                    await slots.release("heavy", claim.run.id)
+                await execution.release_for_waiting(claim)
+                return "waiting"
         except GraphInterrupt:
             # 审批中断：任务已 WAITING_APPROVAL（request_approval 完成转换）；释放租约与槽位
             if heavy_held["value"]:

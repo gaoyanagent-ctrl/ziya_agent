@@ -6,6 +6,7 @@ thread_id = run.id（Atlas-02 §2：检查点以 run.id 作为 thread_id）。
 """
 
 from __future__ import annotations
+from urllib.parse import quote
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg import AsyncConnection
@@ -17,6 +18,12 @@ CHECKPOINT_SCHEMA = "langgraph"
 def to_psycopg_dsn(database_url: str) -> str:
     """SQLAlchemy URL 转 psycopg DSN：postgresql+psycopg:// → postgresql://"""
     return database_url.replace("postgresql+psycopg://", "postgresql://", 1)
+
+
+def with_search_path(dsn: str, schema: str) -> str:
+    """连接串附带 search_path（URI 参数需 URL 编码；schema 为常量配置名）。"""
+    separator = "&" if "?" in dsn else "?"
+    return dsn + separator + "options=" + quote("-csearch_path=" + schema)
 
 
 async def ensure_checkpoint_schema(dsn: str, schema: str = CHECKPOINT_SCHEMA) -> None:
@@ -32,12 +39,20 @@ async def make_checkpointer(
     dsn = to_psycopg_dsn(database_url)
     await ensure_checkpoint_schema(dsn, schema)
     pool = AsyncConnectionPool(
-        conninfo=dsn + f" options='-csearch_path={schema}'",
+        conninfo=with_search_path(dsn, schema),
         open=False,
         max_size=max_size,
         timeout=30,
+        kwargs={"autocommit": True},
     )
     await pool.open(wait=True)
     saver = AsyncPostgresSaver(pool)
     await saver.setup()
     return saver
+
+
+async def close_checkpointer(saver: AsyncPostgresSaver) -> None:
+    """关闭检查点连接池（测试与 Worker 退出时使用）。"""
+    pool = getattr(saver, "conn", None)
+    if pool is not None:
+        await pool.close()
