@@ -11,6 +11,9 @@ from sqlalchemy.orm import Session as DbSession
 from apps.api.config import Settings
 from apps.api.errors import ApiError
 from apps.api.security import csrf_token_matches, is_same_origin, read_session_token
+from atlas.adapters.knowledge.repository import SqlMemoryRepository
+from atlas.adapters.knowledge.shiye_mcp import ShiyeMcpSource
+from atlas.adapters.knowledge.unavailable import UnavailableKnowledgeSource
 from atlas.adapters.repositories import (
     SqlApprovalRepository,
     SqlArtifactRepository,
@@ -28,10 +31,12 @@ from atlas.adapters.repositories import (
 from atlas.application.approval import ApprovalService
 from atlas.application.artifact import ArtifactService
 from atlas.application.auth import AuthError, AuthService
+from atlas.application.knowledge import KnowledgeService
 from atlas.application.project import ProjectService
 from atlas.application.task import TaskService
 from atlas.domain.auth import SessionPolicy
 from atlas.ports.auth import SessionRecord
+from atlas.ports.knowledge import KnowledgeSourcePort
 
 
 @dataclass
@@ -43,6 +48,7 @@ class RequestScope:
     approvals: ApprovalService
     artifacts: ArtifactService
     projects: ProjectService
+    knowledge: KnowledgeService
     trace_id: str
 
 
@@ -106,6 +112,21 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             clock=state.clock,
             db=db,
         )
+        # W06 知识源：端点与令牌文件齐备 → 拾页 MCP 真实适配；否则诚实拒绝
+        # （KB_SOURCE_UNAVAILABLE），绝不以合成资料冒充真实数据（ADR-0010）。
+        kb_source: KnowledgeSourcePort
+        if state.settings.kb_endpoint and state.settings.kb_token_file:
+            kb_source = ShiyeMcpSource(
+                endpoint=state.settings.kb_endpoint, token_file=state.settings.kb_token_file
+            )
+        else:
+            kb_source = UnavailableKnowledgeSource()
+        knowledge_service = KnowledgeService(
+            source=kb_source,
+            memories=SqlMemoryRepository(db),
+            draft_store=state.knowledge_draft_store,
+            confirmed_store=state.knowledge_confirmed_store,
+        )
         yield RequestScope(
             settings=state.settings,
             db=db,
@@ -114,6 +135,7 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             approvals=approval_service,
             artifacts=artifact_service,
             projects=project_service,
+            knowledge=knowledge_service,
             trace_id=getattr(request.state, "trace_id", ""),
         )
     finally:

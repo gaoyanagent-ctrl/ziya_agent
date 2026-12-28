@@ -27,10 +27,11 @@ class Settings(BaseSettings):
     model_providers_config: str = "deploy/model-providers.json"
     model_routing_log_path: str = "var/model-routing-log.jsonl"
 
-    # 后续工单集成占位（脱敏展示用，W06/W09 消费；Spark 地址/模型改由注册表配置）
+    # W06 拾页知识源（密钥只以文件路径出现，配置中无明文；未配置 → 诚实拒绝）
     spark_base_url: str = ""
     spark_model: str = ""
     kb_endpoint: str = ""
+    kb_token_file: str = ""
     executor_endpoint: str = ""
 
     log_level: str = "INFO"
