@@ -1,4 +1,5 @@
-"""仓储实现：atlas.ports.auth 与 atlas.ports.task 端口的 SQLAlchemy 实现。
+"""仓储实现：atlas.ports.auth / atlas.ports.task / atlas.ports.artifact 端口的
+SQLAlchemy 实现。
 
 会话只存令牌摘要；审计只存动作摘要，不存口令、Cookie 或令牌明文。
 """
@@ -13,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from atlas.adapters.models import (
+    ArtifactRow,
     AuditRow,
     AuthAttemptRow,
     IdempotencyKeyRow,
@@ -25,6 +27,7 @@ from atlas.adapters.models import (
 )
 from atlas.domain.auth import utcnow
 from atlas.domain.task import DEFAULT_PROJECT_NAME, TaskStatus
+from atlas.ports.artifact import ArtifactRecord
 from atlas.ports.auth import SessionRecord, UserRecord
 from atlas.ports.task import (
     IdempotencyRecord,
@@ -242,15 +245,53 @@ class SqlProjectRepository:
             .limit(1)
         )
         if row is None:
-            row = ProjectRow(
-                id=uuid.uuid4(),
-                owner_id=uuid.UUID(owner_id),
-                name=DEFAULT_PROJECT_NAME,
-                privacy="private",
+            # 并发创建竞态：保存点插入，唯一约束 (owner_id, name) 冲突时
+            # 回滚保存点并重读胜者创建的行（W10 唯一索引落地后必需）
+            try:
+                with self._db.begin_nested():
+                    self._db.add(
+                        ProjectRow(
+                            id=uuid.uuid4(),
+                            owner_id=uuid.UUID(owner_id),
+                            name=DEFAULT_PROJECT_NAME,
+                            privacy="private",
+                        )
+                    )
+                    self._db.flush()
+            except IntegrityError:
+                pass
+            row = self._db.scalar(
+                select(ProjectRow)
+                .where(
+                    ProjectRow.owner_id == uuid.UUID(owner_id),
+                    ProjectRow.name == DEFAULT_PROJECT_NAME,
+                )
+                .order_by(ProjectRow.created_at.asc())
+                .limit(1)
             )
+            if row is None:  # 不变量：冲突后重读必能找到（本事务插入或并发胜者）
+                raise RuntimeError("default project missing after insert race")
+        return self._to_record(row)
+
+    async def add(self, project: ProjectRecord) -> None:
+        row = ProjectRow(
+            id=uuid.UUID(project.id),
+            owner_id=uuid.UUID(project.owner_id),
+            name=project.name,
+            privacy=project.privacy,
+        )
+        # 保存点隔离 (owner_id, name) 唯一约束冲突，外层事务可继续处理 409
+        with self._db.begin_nested():
             self._db.add(row)
             self._db.flush()
-        return self._to_record(row)
+
+    async def list_for_owner(self, owner_id: str) -> list[ProjectRecord]:
+        rows = self._db.scalars(
+            select(ProjectRow)
+            .where(ProjectRow.owner_id == uuid.UUID(owner_id))
+            .order_by(ProjectRow.created_at.asc(), ProjectRow.id.asc())
+        ).all()
+        return [self._to_record(row) for row in rows]
 
 
 class SqlTaskRepository:
@@ -354,6 +395,16 @@ class SqlTaskRepository:
             .limit(limit)
         )
         return [self._to_record(r) for r in self._db.scalars(stmt)]
+
+    async def count_for_project(self, project_id: str) -> int:
+        return (
+            self._db.scalar(
+                select(func.count())
+                .select_from(TaskRow)
+                .where(TaskRow.project_id == uuid.UUID(project_id))
+            )
+            or 0
+        )
 
 
 class SqlTaskEventRepository:
@@ -520,3 +571,71 @@ class SqlRunRepository:
         row.remaining_steps = run.remaining_steps
         row.updated_at = run.updated_at
         self._db.flush()
+
+
+class SqlArtifactRepository:
+    """成果仓储（W10）。flush-only：事务提交由应用服务负责（与 W02 纪律一致）。"""
+
+    def __init__(self, db: Session):
+        self._db = db
+
+    def _to_record(self, row: ArtifactRow) -> ArtifactRecord:
+        return ArtifactRecord(
+            id=str(row.id),
+            owner_id=str(row.owner_id),
+            project_id=str(row.project_id),
+            task_id=row.task_id or "",
+            filename=row.filename,
+            object_key=row.object_key,
+            mime=row.mime,
+            sha256=row.sha256,
+            size=row.size,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+    async def add(self, record: ArtifactRecord) -> None:
+        row = ArtifactRow(
+            id=uuid.UUID(record.id),
+            owner_id=uuid.UUID(record.owner_id),
+            project_id=uuid.UUID(record.project_id),
+            task_id=record.task_id or None,
+            filename=record.filename,
+            object_key=record.object_key,
+            mime=record.mime,
+            sha256=record.sha256,
+            size=record.size,
+        )
+        self._db.add(row)
+        self._db.flush()
+
+    async def get_for_owner(self, artifact_id: str, owner_id: str) -> ArtifactRecord | None:
+        row = self._db.scalar(
+            select(ArtifactRow).where(
+                ArtifactRow.id == uuid.UUID(artifact_id),
+                ArtifactRow.owner_id == uuid.UUID(owner_id),
+            )
+        )
+        return self._to_record(row) if row is not None else None
+
+    async def list_for_project(self, project_id: str) -> list[ArtifactRecord]:
+        rows = self._db.scalars(
+            select(ArtifactRow)
+            .where(ArtifactRow.project_id == uuid.UUID(project_id))
+            .order_by(ArtifactRow.created_at.asc(), ArtifactRow.id.asc())
+        ).all()
+        return [self._to_record(row) for row in rows]
+
+    async def all_object_keys(self) -> set[str]:
+        rows = self._db.scalars(select(ArtifactRow.object_key)).all()
+        return set(rows)
+
+    async def count_for_project(self, project_id: str) -> int:
+        return (
+            self._db.scalar(
+                select(func.count())
+                .select_from(ArtifactRow)
+                .where(ArtifactRow.project_id == uuid.UUID(project_id))
+            )
+            or 0
+        )

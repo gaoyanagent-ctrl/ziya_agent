@@ -29,8 +29,12 @@ services:
       DATABASE_URL: postgresql+psycopg://atlas:${ATLAS_PG_PASSWORD:-atlas_dev_only}@postgres:5432/atlas
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
       TZ: ${TZ:-Asia/Shanghai}
+      ARTIFACT_ROOT: /data/artifacts
     ports:
       - "127.0.0.1:8080:8000"
+    volumes:
+      # 成果文件卷（W10）：独立命名卷，备份与回收作业共用
+      - atlas-artifacts:/data/artifacts
     depends_on:
       postgres:
         condition: service_healthy
@@ -49,3 +53,4 @@ services:
 
 volumes:
   atlas-pgdata:
+  atlas-artifacts:

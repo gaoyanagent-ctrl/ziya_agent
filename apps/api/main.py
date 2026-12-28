@@ -22,10 +22,13 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from apps.api.config import Settings
 from apps.api.errors import ApiError
+from apps.api.routers import artifacts as artifacts_router
 from apps.api.routers import health, sessions, tasks
+from apps.api.routers import projects as projects_router
 from atlas.adapters.clock import SystemClock
 from atlas.adapters.db import make_engine, make_session_factory
 from atlas.adapters.hashing import Argon2PasswordHasher
+from atlas.adapters.storage import LocalObjectStore
 
 
 class JsonFormatter(logging.Formatter):
@@ -142,6 +145,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = make_session_factory(engine)
     app.state.hasher = Argon2PasswordHasher()
     app.state.clock = SystemClock()
+    # 成果文件卷（W10）：禁止经 HTTP 直接映射，下载一律走鉴权接口
+    app.state.store = LocalObjectStore(settings.artifact_root)
 
     setup_logging(settings.log_level)
     app.add_middleware(TraceMiddleware)
@@ -149,6 +154,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(sessions.router)
     app.include_router(tasks.router)
+    app.include_router(artifacts_router.router)
+    app.include_router(projects_router.router)
     app.include_router(health.probe_router)
     app.include_router(health.router)
     return app

@@ -71,7 +71,8 @@ def truncate_tables(engine: Engine) -> Iterator[None]:
         conn.execute(
             text(
                 "TRUNCATE app.sessions, app.users, app.auth_attempts, app.audit, "
-                "app.projects, app.tasks, app.runs, app.task_events, app.idempotency_keys CASCADE"
+                "app.projects, app.tasks, app.runs, app.task_events, app.idempotency_keys, "
+                "app.artifacts, app.sources CASCADE"
             )
         )
     yield
@@ -98,7 +99,7 @@ def seeded_admin(engine: Engine, truncate_tables: None, admin_password_hash: str
 
 
 @pytest.fixture()
-def app(migrated_db: None):
+def app(migrated_db: None, tmp_path):
     from apps.api.config import Settings
     from apps.api.main import create_app
 
@@ -106,6 +107,7 @@ def app(migrated_db: None):
         database_url=TEST_DB_URL,
         public_origin="http://testserver",
         log_level="WARNING",
+        artifact_root=str(tmp_path / "artifacts"),
     )
     return create_app(settings)
 
