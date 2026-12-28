@@ -12,8 +12,8 @@
 | 5 | P2 | 拾页当前令牌 scope 未确认，写路径未验证 | W00 | W06 前签发 Atlas 专用最小权限令牌（kb:read 必需，kb:write 按需） | 待 W06 |
 | 6 | P2 | 无隔离执行节点 | W00 | W09 接口先行 + 固定夹具；真实节点到位前 build 任务功能开关关闭 | 按文档回退 |
 | 7 | P2 | 商业模型与搜索 API 未授权 | W00 | 模拟服务 + 录制夹具；未授权禁止真实收费调用 | 待用户授权 |
-| 8 | P3 | pnpm 未安装（corepack 可用） | W00 | W12 用 corepack 启用并锁定版本 | 待 W12 |
-| 9 | P3 | TypeScript 7 / Vite 8 为新主版本 | W00 探测 | W12 搭建时验证组合兼容性，不兼容则回退并记录 | 待 W12 |
+| 8 | P3 | pnpm 未安装（corepack 可用） | W00 | W12 实际采用 npm + package-lock.json（ADR-0004 第 1 条），pnpm 迁移推迟至 W13 评估 | 已处置（采用替代方案） |
+| 9 | P3 | TypeScript 7 / Vite 8 为新主版本 | W00 探测 | W12 验证：tsc/vite/vitest 组合通过；openapi-typescript 不兼容另记 #18 | 已处置 |
 | 10 | P2 | 手机访问网络路径未定（局域网/穿透） | W00 | 需用户确认；不影响本地开发 | 待用户确认 |
 | 11 | P3 | git 全局身份未配置 | W00 | 仓库内已设本地身份 ziya-agent；提交记录注明 AI 受托执行 | 已处置 |
 | 12 | P3 | PyPI 官方源本机下载极慢（约 50KB/s），依赖安装超时 | W01 2026-12-27 | 改用清华镜像（UV_DEFAULT_INDEX）重新锁定；uv.lock 现含镜像 URL，其他环境构建镜像时需注意可移植性 | 已处置 |
@@ -22,6 +22,7 @@
 | 15 | P3 | SSE 仅经 TestClient 流式读取验证，未经真实 HTTP 服务器/反向代理 | W02 2026-12-27 | TestClient 不经过真实套接字与代理缓冲；W13 预发冒烟复测断线重连与心跳穿透 | 待 W13 |
 | 16 | P3 | ci-secret-scan 的 git grep 只扫描已跟踪文件，新增未跟踪文件需手动补扫 | W01 | W01/W02 已手动 grep 补扫（无命中）；提交后自动纳入 | 已处置 |
 | 17 | P3 | W10 multipart 上传/鉴权下载原仅经 TestClient 验证 | W10 2026-12-28 | 2026-12-28 已经公网域名 ziya.naturedao.tech（nginx+frp→本机 uvicorn）真实验证：登录、上传 201、鉴权下载（附件头/no-store/nosniff）、导出、SSE 实时事件均通过；浏览器端体验与断线重连细节仍待 W12/W13 | 部分处置，余 W12/W13 |
+| 18 | P3 | openapi-typescript 7.13 JS API 与 TypeScript 7 不兼容（ts.factory undefined） | W12 2026-12-28 | scripts/gen-types.sh 以隔离临时目录 typescript@5.9.3 生成 schema.d.ts，生成产物提交入库；后端契约仍由 contract-check 守卫（ADR-0004 第 3 条） | 已处置（规避方案） |
 
 ## 处置规则
 
