@@ -88,6 +88,7 @@ ADR-0002 契约冻结决策、SSE 样例、状态机参数化单元 71 项 + AT0
 
 ## 更新日志
 
+- 2026-12-27：代码基线推送至远端仓库 git@github.com:gaoyanagent-ctrl/ziya_agent.git（main 及 feat/W01-auth、feat/W02-tasks 分支）；推送前密钥扫描通过，无真实凭据入库。
 - 2026-12-27：W02 完成（M02 任务与事件，AT02 代码级验收通过），feat/W02-tasks 合并回 main。
 - 2026-12-27：W01 完成（M01 身份与设备，AT01 代码级验收通过），feat/W01-auth 合并回 main。
 - 2026-12-27：W00 完成，仓库初始化，设计基线入库，开发顺序确定（见 development-order.md）。
