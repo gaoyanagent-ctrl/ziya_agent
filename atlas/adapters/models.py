@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM 模型（W01 身份与设备；W02 任务与事件）。
+"""SQLAlchemy ORM 模型（W01 身份与设备；W02 任务与事件；W10 项目与成果）。
 
 表结构与 migrations/versions/ 下迁移对应；业务表位于 app schema。
 """
@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
@@ -243,6 +244,71 @@ class IdempotencyKeyRow(Base):
     status_code: Mapped[int] = mapped_column(Integer, nullable=False)
     response: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ArtifactRow(Base):
+    __tablename__ = "artifacts"
+    __table_args__ = (
+        Index("uq_artifacts_object_key", "object_key", unique=True),
+        Index("ix_artifacts_task_id", "task_id"),
+        Index("ix_artifacts_project_created", "project_id", "created_at"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # task_id 空串表示非任务产物（用户直接上传），故不用外键约束空值
+    task_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    filename: Mapped[str] = mapped_column(Text, nullable=False)
+    object_key: Mapped[str] = mapped_column(Text, nullable=False)
+    mime: Mapped[str] = mapped_column(Text, nullable=False, default="application/octet-stream")
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class SourceRow(Base):
+    """资料引用（W06 知识联调消费；表结构随 W10 迁移建立，Atlas-02 §5）。"""
+
+    __tablename__ = "sources"
+    __table_args__ = (
+        Index("ix_sources_project_created", "project_id", "created_at"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    task_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    locator: Mapped[str] = mapped_column(Text, nullable=False)
+    rev: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    block: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    excerpt_ref: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
