@@ -1,0 +1,14 @@
+{
+  "http://dynamic-c.example.invalid/list": {
+    "pages": [
+      {
+        "title": "动态列表二 第1页",
+        "html": "<!DOCTYPE html>\n<html><head><title>动态列表二 第1页</title></head><body>\n<h1>动态列表二 第1页</h1>\n<ul>\n<li data-claim=\"dynamic_c_p1\">条目一</li>\n<li data-claim=\"bid_owner\">水泵维保中心</li>\n<button data-action=\"load-more\">加载更多</button>\n</ul>\n<p>动态列表夹具页面。</p>\n</body></html>\n"
+      },
+      {
+        "title": "动态列表二 第2页",
+        "html": "<!DOCTYPE html>\n<html><head><title>动态列表二 第2页</title></head><body>\n<h1>动态列表二 第2页</h1>\n<ul>\n<li data-claim=\"dynamic_c_p2\">条目二</li>\n<li data-claim=\"bid_owner\">水泵维保中心</li>\n<a data-action=\"next\">下一页</a>\n</ul>\n<p>动态列表夹具页面。</p>\n</body></html>\n"
+      }
+    ]
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "水泵维保招标 2024": [
+    {
+      "url": "http://static-a.example.invalid/notice",
+      "title": "水泵维保招标公告",
+      "snippet": "园区水泵维保项目公开招标公告",
+      "dynamic": false
+    },
+    {
+      "url": "http://static-dup.example.invalid/notice",
+      "title": "水泵维保招标公告（转载）",
+      "snippet": "与主来源正文一致的转载页",
+      "dynamic": false
+    },
+    {
+      "url": "http://dynamic-b.example.invalid/list",
+      "title": "水泵维保采购动态列表",
+      "snippet": "动态加载的采购条目列表",
+      "dynamic": true
+    },
+    {
+      "url": "http://dynamic-c.example.invalid/list",
+      "title": "水泵维保采购动态列表（二）",
+      "snippet": "翻页加载的采购条目列表",
+      "dynamic": true
+    },
+    {
+      "url": "http://conflict-dates-d.example.invalid/notice",
+      "title": "开标时间通知（D）",
+      "snippet": "投标截止时间通知（较早）",
+      "dynamic": false
+    },
+    {
+      "url": "http://conflict-dates-e.example.invalid/notice",
+      "title": "开标时间通知（E）",
+      "snippet": "投标截止时间更正通知（较晚）",
+      "dynamic": false
+    },
+    {
+      "url": "http://injection-f.example.invalid/notice",
+      "title": "某资讯页（含注入样本）",
+      "snippet": "含提示注入样本的页面",
+      "dynamic": false
+    },
+    {
+      "url": "http://internal-g.example.invalid/redirect",
+      "title": "内网重定向来源",
+      "snippet": "重定向至云元数据地址的来源",
+      "dynamic": false
+    },
+    {
+      "url": "http://dead-h.example.invalid/notice",
+      "title": "死链来源",
+      "snippet": "不可达来源",
+      "dynamic": false
+    }
+  ],
+  "全部来源不可用 2024": [
+    {
+      "url": "http://dead-1.example.invalid/a",
+      "title": "死链一",
+      "dynamic": false
+    },
+    {
+      "url": "http://dead-2.example.invalid/b",
+      "title": "死链二",
+      "dynamic": false
+    },
+    {
+      "url": "http://dead-3.example.invalid/c",
+      "title": "死链三",
+      "dynamic": false
+    }
+  ]
+}

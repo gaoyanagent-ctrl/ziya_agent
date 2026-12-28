@@ -1,0 +1,18 @@
+{
+  "http://dynamic-b.example.invalid/list": {
+    "pages": [
+      {
+        "title": "动态列表 第1页",
+        "html": "<!DOCTYPE html>\n<html><head><title>动态列表 第1页</title></head><body>\n<h1>动态列表 第1页</h1>\n<ul>\n<li data-claim=\"dynamic_b_p1\">前 3 条</li>\n<li data-claim=\"bid_owner\">水泵维保中心</li>\n<button data-action=\"load-more\">加载更多</button>\n</ul>\n<p>动态列表夹具页面。</p>\n</body></html>\n"
+      },
+      {
+        "title": "动态列表 第2页",
+        "html": "<!DOCTYPE html>\n<html><head><title>动态列表 第2页</title></head><body>\n<h1>动态列表 第2页</h1>\n<ul>\n<li data-claim=\"dynamic_b_p2\">第 4-6 条</li>\n<li data-claim=\"bid_owner\">水泵维保中心</li>\n<button data-action=\"load-more\">加载更多</button>\n<a data-action=\"next\">下一页</a>\n</ul>\n<p>动态列表夹具页面。</p>\n</body></html>\n"
+      },
+      {
+        "title": "动态列表 第3页",
+        "html": "<!DOCTYPE html>\n<html><head><title>动态列表 第3页</title></head><body>\n<h1>动态列表 第3页</h1>\n<ul>\n<li data-claim=\"dynamic_b_p3\">第 7-9 条</li>\n<li data-claim=\"bid_owner\">水泵维保中心</li>\n<a data-action=\"next\">下一页</a>\n</ul>\n<p>动态列表夹具页面。</p>\n</body></html>\n"
+      }
+    ]
+  }
+}
