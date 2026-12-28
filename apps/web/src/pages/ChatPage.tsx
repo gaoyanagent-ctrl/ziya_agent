@@ -1,6 +1,7 @@
-/* 对话页（W12 §M12）：RHF + Zod 校验的任务发起器；提交即创建任务并跳转详情。
- * 诚实标记：模型服务状态来自 /api/v1/health；对话式后端（多轮记忆/流式）
- * 尚未接入真实执行，本页提交的是标准任务（kind=chat），不做虚假的聊天回显。 */
+/* 对话页（W12 §M12 / W17 升级）：RHF + Zod 校验的任务发起器；提交即创建任务并跳转详情。
+ * W17：kind=chat 已由 Worker 真实执行（对话图 → 模型网关），回答在任务详情
+ * 事件流中实时呈现；诚实标记：当前为单轮问答，多轮记忆与流式输出待后续批次
+ * （issues.md #32），不做虚假的聊天回显。 */
 
 import { useState, type ChangeEvent } from 'react';
 import { useForm } from 'react-hook-form';
@@ -74,7 +75,7 @@ export function ChatPage() {
         <p className="muted model-status">
           模型服务：
           {health.isLoading ? ' 检查中…' : spark === undefined ? ' 状态未知' : spark ? ' 在线' : ' 离线'}
-          ・诚实说明：当前提交为标准任务（后台 Worker 执行），多轮对话式后端待后续工单接入。
+          ・诚实说明：对话由后台 Worker 真实执行（W17 已接入模型网关，单轮问答）；多轮记忆与流式输出待后续批次。
         </p>
         <form onSubmit={handleSubmit(onSubmit)} noValidate>
           <div className="row">
