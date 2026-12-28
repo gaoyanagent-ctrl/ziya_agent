@@ -1,7 +1,8 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** S1 完成 → S2 进行中：W05 策略审批、W03 持久化执行、W04 模型网关、W07 工具技能已完成（2026-12-28），S2 收尾，下一步 W06 知识（或按关键路径 W09 隔离接口先行）。
+**当前阶段** S1/S2 完成 → S3 进行中：W09 沙箱已完成（2026-12-28，夹具级真实 Docker 验证），
+下一步 W06 知识 → W11 调度 → W08 调研/浏览器 → W12 完整 → W14 学习 → W13 汇总 → W15 发布。
 
 ## 阶段状态
 
@@ -10,7 +11,7 @@
 | S0 可行性 | W00 环境核查与基线 | ✅ 完成（2026-12-27） |
 | S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ✅ 完成（W01/W02 2026-12-27；W10/W12 骨架/W13 起步 2026-12-28） |
 | S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | ✅ 完成（W05/W03/W04/W07 均 2026-12-28） |
-| S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 未开始 |
+| S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 🔄 进行中（W09 ✅ 完成 2026-12-28） |
 | S4 用户工作流 | W12 完整、W14 学习助手 | 未开始 |
 | S5 交付 | W13 汇总、W15 发布验收 | 未开始 |
 
@@ -30,7 +31,7 @@
 | W07 | 工具与技能 | W05、W10 | ✅ 完成 | 验收记录 docs/acceptance/W07-AT07.md；ADR-0008；版本清单 docs/examples/w07-skills-version-manifest.json；四示例技能 + MCP 假服务审核门 |
 | W11 | 调度与通知 | W02、W05 | 待开始 | |
 | W06 | 知识与记忆 | W04、W05、W10 | 待开始 | 拾页写路径未验证，需专用令牌 |
-| W09 | 开发与沙箱 | W03、W07、W10 | 待开始 | 隔离节点缺失，接口先行 |
+| W09 | 开发与沙箱 | W03、W07、W10 | ✅ 完成 | 验收记录 docs/acceptance/W09-AT09.md；ADR-0009；五夹具真实 Docker 验证；真实隔离节点待 issue #6 |
 | W08 | 调研与浏览器 | W03、W04、W07、W09 | 待开始 | 搜索 API 未授权，模拟先行 |
 | W14 | 学习助手 | W03、W06、W09 | 待开始 | |
 | W15 | 发布与验收 | W01–W14 | 待开始 | |
@@ -252,8 +253,41 @@ SqlSkillVersionRepository、SkillResolver 版本固定），迁移 0006（app.sk
 **回归**：make ci 全绿（单元 336 / 集成 75 / web 13 项 / contract-check / 密钥扫描）；
 证据：docs/acceptance/evidence/2026-12-28-W07-regression.log。
 
+## W09 阶段报告（2026-12-28）
+
+**交付物**：沙箱领域层与端口（atlas/domain/sandbox.py：SandboxQuota 限额冻结/BuildJobState
+状态机/SandboxJobSpec/DisposalRecord/SandboxUnavailableError；atlas/ports/sandbox.py：
+submit/status/cancel/collect/destroy_workspace/disposal_records 六端口），
+Docker 执行器（atlas/adapters/sandbox/docker_executor.py：限额、--network=none 断网、
+cap-drop=ALL、只读输入/状态卷、超时 kill 进程树、采集即销毁、工作区统一销毁、销毁记录），
+诚实拒绝回退（unavailable.py），五夹具（fixtures/sandbox/：repair-demo 新增+筛选含预置测试、
+timeout-demo、net-probe、path-probe、flaky-demo 两轮修复），构建服务
+（atlas/application/build.py：准备/运行/测试/修复轮次/取消/成果三件套采集），
+持久化（迁移 0007：app.build_runs + app.sandbox_disposals；SqlBuildRunRepository），
+单元 22 项 + 集成 7 项（AT09，真实 Docker + 真实 PostgreSQL），验收记录 W09-AT09.md，ADR-0009。
+
+**结论**：
+1. AT09 全部操作与通过条件验证：维修 Demo 构建经预置测试验证新增与筛选（Ran 4 tests OK，
+   成果三件套齐全）；超时程序进程树终止（TIMEOUT_KILL）且临时环境销毁；越权路径不可达
+   （PATH_ISOLATED）；外部网络不可达（NETWORK_BLOCKED）；修复上限两轮，超限保留失败记录；
+   flaky-demo 演示两轮内成功路径（状态卷跨轮次保留）。
+2. 安全边界不降级：普通容器不构成充分隔离（§M09）——Docker 执行器仅用于已审核夹具，
+   build 功能开关默认关闭，无合格节点诚实拒绝（SANDBOX_UNAVAILABLE），绝不降级执行；
+   限额提交前再校验；作业终结（含取消/超时/不可用）finally 统一销毁工作区，无残留。
+3. 修复过程发现并解决两问题：容器 --cap-drop=ALL 后 root 无 DAC_OVERRIDE 无法写宿主
+   属主状态卷（状态目录置 0777，临时工作区随作业销毁）；unittest -v 输出走 stderr
+   （测试报告合并两路输出）。
+4. 诚实标记：截图交付以测试报告文本替代（容器无图形界面）；W09b 网页测试联调随 W08；
+   build 子图挂接、模型驱动修复（E04）、依赖准备阶段未落地（issue #23）。
+
+**回归**：make ci 全绿（单元 358 / 集成 82 / web 13 / 迁移 3 / contract-check / 密钥扫描）；
+证据：docs/acceptance/evidence/2026-12-28-W09-regression.log。
+
 ## 更新日志
 
+- 2026-12-28：W09 开发与沙箱完成（M09，AT09 代码级验收通过，五夹具真实 Docker 验证），
+  feat/W09-sandbox 合并回 main；ADR-0009 冻结（夹具级隔离、诚实拒绝、限额、工作区模型、
+  状态机与销毁纪律）；S3 开局，下一步 W06 知识。
 - 2026-12-28：W07 工具与技能完成（M07，AT07 代码级验收通过，真实 Git 版本固定场景验证），
   feat/W07-tools-skills 合并回 main；ADR-0008 冻结（注册校验强制、前置检查顺序、版本固定、
   MCP 审核门、无脚本执行、技术栈映射）；S2 完成，下一步 W06 知识 / W09 隔离接口先行。
