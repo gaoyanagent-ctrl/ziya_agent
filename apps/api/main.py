@@ -27,7 +27,9 @@ from apps.api.routers import approvals as approvals_router
 from apps.api.routers import artifacts as artifacts_router
 from apps.api.routers import health, sessions, tasks
 from apps.api.routers import knowledge as knowledge_router
+from apps.api.routers import notifications as notifications_router
 from apps.api.routers import projects as projects_router
+from apps.api.routers import schedules as schedules_router
 from atlas.adapters.clock import SystemClock
 from atlas.adapters.db import make_engine, make_session_factory
 from atlas.adapters.hashing import Argon2PasswordHasher
@@ -164,6 +166,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(artifacts_router.router)
     app.include_router(projects_router.router)
     app.include_router(knowledge_router.router)
+    app.include_router(schedules_router.router)
+    app.include_router(notifications_router.router)
     app.include_router(health.probe_router)
     app.include_router(health.router)
 

@@ -28,11 +28,16 @@ from atlas.adapters.repositories import (
     SqlTaskRepository,
     SqlUserRepository,
 )
+from atlas.adapters.scheduling.repository import (
+    SqlNotificationRepository,
+    SqlScheduleRepository,
+)
 from atlas.application.approval import ApprovalService
 from atlas.application.artifact import ArtifactService
 from atlas.application.auth import AuthError, AuthService
 from atlas.application.knowledge import KnowledgeService
 from atlas.application.project import ProjectService
+from atlas.application.scheduling import NotificationService, ScheduleService
 from atlas.application.task import TaskService
 from atlas.domain.auth import SessionPolicy
 from atlas.ports.auth import SessionRecord
@@ -49,6 +54,8 @@ class RequestScope:
     artifacts: ArtifactService
     projects: ProjectService
     knowledge: KnowledgeService
+    schedules: ScheduleService
+    notifications: NotificationService
     trace_id: str
 
 
@@ -127,6 +134,19 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             draft_store=state.knowledge_draft_store,
             confirmed_store=state.knowledge_confirmed_store,
         )
+        schedule_repo = SqlScheduleRepository(db)
+        schedule_service = ScheduleService(
+            schedules=schedule_repo,
+            projects=SqlProjectRepository(db),
+            idempotency=SqlIdempotencyRepository(db),
+            clock=state.clock,
+            db=db,
+        )
+        notification_service = NotificationService(
+            notifications=SqlNotificationRepository(db),
+            clock=state.clock,
+            db=db,
+        )
         yield RequestScope(
             settings=state.settings,
             db=db,
@@ -136,6 +156,8 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             artifacts=artifact_service,
             projects=project_service,
             knowledge=knowledge_service,
+            schedules=schedule_service,
+            notifications=notification_service,
             trace_id=getattr(request.state, "trace_id", ""),
         )
     finally:
