@@ -1,7 +1,7 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** S1 完成 → S2 进行中：W05 策略审批、W03 持久化执行、W04 模型网关已完成（2026-12-28），下一步 W07 工具技能。
+**当前阶段** S1 完成 → S2 进行中：W05 策略审批、W03 持久化执行、W04 模型网关、W07 工具技能已完成（2026-12-28），S2 收尾，下一步 W06 知识（或按关键路径 W09 隔离接口先行）。
 
 ## 阶段状态
 
@@ -9,7 +9,7 @@
 |---|---|---|
 | S0 可行性 | W00 环境核查与基线 | ✅ 完成（2026-12-27） |
 | S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ✅ 完成（W01/W02 2026-12-27；W10/W12 骨架/W13 起步 2026-12-28） |
-| S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | ⏳ 进行中（W05 ✅ 2026-12-28；W03 ✅ 2026-12-28；W04 ✅ 2026-12-28） |
+| S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | ✅ 完成（W05/W03/W04/W07 均 2026-12-28） |
 | S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 未开始 |
 | S4 用户工作流 | W12 完整、W14 学习助手 | 未开始 |
 | S5 交付 | W13 汇总、W15 发布验收 | 未开始 |
@@ -27,7 +27,7 @@
 | W05 | 策略与审批 | W02 | ✅ 完成 | 验收记录 docs/acceptance/W05-AT05.md；ADR-0005；提交 a7506b7；PolicyPort 已冻结（W04/W07 前置就绪） |
 | W03 | 持久化执行 | W02 | ✅ 完成 | 验收记录 docs/acceptance/W03-AT03.md；ADR-0006；故障注入脚本 18/18；issue #20/#21 已修复 |
 | W04 | 模型网关 | W01、W05 端口 | ✅ 完成 | 验收记录 docs/acceptance/W04-AT04.md；ADR-0007；能力探测报告 + 路由日志样例；Spark 四项真实通过 |
-| W07 | 工具与技能 | W05、W10 | 待开始 | |
+| W07 | 工具与技能 | W05、W10 | ✅ 完成 | 验收记录 docs/acceptance/W07-AT07.md；ADR-0008；版本清单 docs/examples/w07-skills-version-manifest.json；四示例技能 + MCP 假服务审核门 |
 | W11 | 调度与通知 | W02、W05 | 待开始 | |
 | W06 | 知识与记忆 | W04、W05、W10 | 待开始 | 拾页写路径未验证，需专用令牌 |
 | W09 | 开发与沙箱 | W03、W07、W10 | 待开始 | 隔离节点缺失，接口先行 |
@@ -224,8 +224,39 @@ HTTP 模拟器故障注入与出口监听 + 受信注册表 deploy/model-provide
 **回归**：make ci 全绿（单元 292 / 集成 68 / web 13 项 / contract-check / 密钥扫描）；
 证据：docs/acceptance/evidence/2026-12-28-W04-regression.log。
 
+## W07 阶段报告（2026-12-28）
+
+**交付物**：工具领域层与端口（atlas/domain/tools.py + atlas/ports/tools.py：描述符/调用契约/
+受限上下文/结果六字段、注册与清单校验纯函数、版本固定语义、MCP 差异审核门），
+工具 SDK（atlas/adapters/tools/：注册校验强制注册表、只读样例 echo/now/text_stats、
+MCP 假服务与受信配置 deploy/mcp-services.json），工具网关（atlas/application/tools.py：
+前置检查顺序冻结、零下游触达、超时取消、证据引用与用量），
+技能适配器（atlas/adapters/skills/：FileSkillStore 摘要与 git show 旧正文、SkillValidator、
+SqlSkillVersionRepository、SkillResolver 版本固定），迁移 0006（app.skills + app.skill_pins），
+四示例技能（skills/daily-digest、research-notes、course-study、task-triage，全部只读），
+技能校验 CLI（scripts/validate_skills.py）与版本清单（docs/examples/w07-skills-version-manifest.json），
+单元 44 项 + 集成 7 项（AT07，真实 Git + 真实 PostgreSQL），验收记录 W07-AT07.md，ADR-0008。
+
+**结论**：
+1. AT07 全部操作与通过条件验证：同名工具/缺 schema 工具注册即拒；越权技能清单校验拒绝
+   （L5 硬拒绝无例外、≥L3 须声明 escalation_reviewed），绕过清单直接调用亦被策略层
+   APPROVAL_REQUIRED 拦截且 handler 零调用；执行中升级技能，旧任务经真实 git show 仍用
+   v1 旧摘要与旧正文（v1 禁用后仍可解析），新任务仅加载已审核版本（未审核 v3 不加载）。
+2. 安全边界不降级：注册校验强制（拒绝覆盖安装）；网关前置检查顺序冻结（任一失败零下游）；
+   secret 入口拒绝；超时上限 600s；技能存储只读、无脚本执行路径；MCP 仅已配置服务 + 审核门。
+3. 版本固定语义落地：任务启动固定已审核版本（app.skill_pins）；固定版本缺失/摘要不符/
+   正文不可恢复一律诚实失败（SKILL_VERSION_MISSING/SkillContentDriftError），绝不静默升级。
+4. 诚实标记：MCP 为进程内假服务（真实拾页接入待 W06 令牌，issue #5）；工具大结果 data_ref
+   联动与 ToolGateway 图编排挂接（含 NEEDS_APPROVAL 审批消费）随后续工单（issue #22）。
+
+**回归**：make ci 全绿（单元 336 / 集成 75 / web 13 项 / contract-check / 密钥扫描）；
+证据：docs/acceptance/evidence/2026-12-28-W07-regression.log。
+
 ## 更新日志
 
+- 2026-12-28：W07 工具与技能完成（M07，AT07 代码级验收通过，真实 Git 版本固定场景验证），
+  feat/W07-tools-skills 合并回 main；ADR-0008 冻结（注册校验强制、前置检查顺序、版本固定、
+  MCP 审核门、无脚本执行、技术栈映射）；S2 完成，下一步 W06 知识 / W09 隔离接口先行。
 - 2026-12-28：W04 模型网关完成（M04，AT04 代码级验收通过，真实 Spark 四项能力探测通过、
   经网关链路可核查调用），feat/W04-model-gateway 合并回 main；ADR-0007 冻结（策略表扩展经
   ADR 程序、出站必经 PolicyPort、三模式与预算口径）；下一步 W07 工具技能。
