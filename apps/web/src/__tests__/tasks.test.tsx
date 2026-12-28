@@ -11,7 +11,8 @@ describe("TasksPage", () => {
     await waitFor(() => {
       expect(screen.getByText("整理本周 LangGraph 官方文档变化并附出处")).toBeInTheDocument();
     });
-    expect(screen.getByText("QUEUED")).toBeInTheDocument();
+    // W12：状态改为符号+中文标签三重表达（QUEUED → 排队中）
+    expect(screen.getByText('排队中')).toBeInTheDocument();
   });
 
   it("提交创建任务（自动携带 Idempotency-Key）", async () => {

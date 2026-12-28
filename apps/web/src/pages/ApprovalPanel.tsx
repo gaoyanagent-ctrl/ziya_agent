@@ -6,6 +6,7 @@ DemoSender 模拟（非真实外部系统），真实工具网关在 W07 落地�
 
 import { useState } from "react";
 import { useApprovals, useDecideApproval, useOperations } from "../api/hooks";
+import { useOnlineStatus } from "../hooks/useOnlineStatus";
 import type { ApprovalItem } from "../api/types";
 
 const APPROVAL_STATUS_LABELS: Record<string, string> = {
@@ -44,6 +45,7 @@ export function ApprovalPanel({ taskId }: { taskId: string }) {
   const approvals = useApprovals(taskId);
   const operations = useOperations(taskId);
   const decide = useDecideApproval(taskId);
+  const online = useOnlineStatus();
   const [passwords, setPasswords] = useState<Record<string, string>>({});
 
   const items = approvals.data?.items ?? [];
@@ -106,7 +108,8 @@ export function ApprovalPanel({ taskId }: { taskId: string }) {
                 ) : null}
                 <button
                   type="button"
-                  disabled={decide.isPending}
+                  disabled={decide.isPending || !online}
+                  title={online ? undefined : "离线时不可提交批准"}
                   onClick={() => submit(approval, "approve")}
                 >
                   批准
@@ -114,7 +117,8 @@ export function ApprovalPanel({ taskId }: { taskId: string }) {
                 <button
                   type="button"
                   className="danger"
-                  disabled={decide.isPending}
+                  disabled={decide.isPending || !online}
+                  title={online ? undefined : "离线时不可提交拒绝"}
                   onClick={() => submit(approval, "reject")}
                 >
                   拒绝
