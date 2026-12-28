@@ -23,3 +23,13 @@ total 12
 drwxrwxr-x 2 gaoyan gaoyan 4096 Dec 28 03:58 .
 drwxrwxr-x 3 gaoyan gaoyan 4096 Dec 28 03:58 ..
 -rw-rw-r-- 1 gaoyan gaoyan 1520 Dec 28 03:58 ci.yml
+
+## GitHub Actions 运行记录（公开仓库 API 查询）
+首次运行 52221127946（98c376f）：failure —— npm ci ERESOLVE（openapi-typescript@7.13 对等依赖要求 typescript ^5.x，与 TS 7.1.2 冲突）
+修复：移除 apps/web 冗余 openapi-typescript devDependency（该工具仅由 scripts/gen-types.sh 隔离安装，ADR-0004 第 3 条），f8ca541/4262312
+第二次运行 52221513525（4262312）：success —— 全部步骤通过（2026-12-28T04:05:15Z 起，约 73 秒）
+  步骤：checkout / setup-uv / setup-node / uv sync --frozen / npm ci / make ci 均 success
+  佐证：uv.lock 清华镜像 URL 在 runner 侧可达（issue #12 疑虑排除）；
+
+## 前端门禁复验（移除冗余依赖后）
+make web-typecheck / web-test（9/9）/ web-build 全绿

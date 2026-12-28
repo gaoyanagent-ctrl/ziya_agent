@@ -146,6 +146,9 @@ node_modules 守卫）、空库迁移与升级测试 3 项（tests/integration/t
 
 ## 更新日志
 
+- 2026-12-28：GitHub Actions 首次运行失败（npm ci ERESOLVE：openapi-typescript 对等依赖与 TS7 冲突），
+  移除 apps/web 冗余依赖修复（fix/W13-ci-npm-peer）；第二次运行全步骤通过，CI 流水线首次全绿。
+  uv.lock 清华镜像在 runner 侧可达（issue #12 疑虑排除）。
 - 2026-12-28：W13 CI 起步完成（make ci 重排 + 空库迁移测试 3 项 + GitHub Actions ci.yml），
   feat/W13-ci-start 合并回 main；S1 阶段收官，下一步 S2/W05 策略与审批。
 
