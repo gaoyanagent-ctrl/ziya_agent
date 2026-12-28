@@ -1,0 +1,28 @@
+# W04 回归证据（2026-12-28）
+# make ci 全量 + 真实 Spark 门控运行（ATLAS_SPARK_CONTRACT=1）
+
+ RUN  v5.1.2 /ai_agent/ziya/apps/web
+
+
+ Test Files  5 passed (5)
+      Tests  13 passed (13)
+   Start at  08:40:45
+   Duration  1.58s (environment 45%, tests 32%, setup 12%, import 8%, transform 1%, worker 1%)
+
+cd apps/web && npx vite build
+vite v8.4.6 building client environment for production...
+transforming...
+✓ 147 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.52 kB │ gzip:  0.34 kB
+dist/assets/index-B7ky6gQh.css    2.52 kB │ gzip:  1.02 kB
+dist/assets/index-C2bATYW2.js   310.22 kB │ gzip: 97.00 kB
+
+✓ built in 158ms
+CI 本地序列通过（真实浏览器 E2E/评测/冒烟/备份门禁待对应阶段落地）
+
+## 真实 Spark 门控运行（验收证据：契约 + AT04 集成真实可核查调用）
+.............                                                            [100%]
+13 passed in 6.85s
+回归序列整体退出码: 0（make ci 与门控运行均通过）
