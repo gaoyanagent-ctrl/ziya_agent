@@ -4,8 +4,9 @@
   当前工作区（摘要一致时），否则经 git show 按记录的提交取回旧正文；
   固定版本缺失或正文不可恢复 → 诚实失败（SKILL_VERSION_MISSING），
   绝不静默切换到更新版本。
-- 无固定版本（新任务）：仅加载已审核且启用的当前版本；文件与版本库摘要
-  不一致（内容漂移）→ 拒绝加载（诚实失败）。
+- 无固定版本（新任务）：仅加载已审核且启用的当前版本；正文优先取当前工作区
+  （摘要一致时），否则经 git show 按记录的提交取回（工作区可能已推进到未审核
+  的新版本）；已审核正文不可恢复 → 诚实失败，不猜测。
 """
 
 from __future__ import annotations
@@ -67,15 +68,15 @@ class SkillResolver:
 
     async def _resolve_current(self, slug: str) -> SkillContent:
         reviewed = await self._versions.get_reviewed(slug)
-        manifest = resolve_skill_pin(None, reviewed, {})  # 未审核/未启用/缺失 → SkillNotFoundError
-        content = self._store.load(slug)
-        if content is None:
+        # 未审核/未启用/缺失 → SkillNotFoundError（新任务仅加载已审核版本）
+        manifest = resolve_skill_pin(None, reviewed, {})
+        # 正文检索与固定路径一致：工作区摘要一致则用之，否则按记录提交 git show
+        # （工作区可能已推进到未审核的新版本；已审核版本仍可从 git 取回）。
+        body = await self._body_for(manifest, pin=None)
+        if body is None:
+            # 已审核正文不可恢复（git 历史缺失/摘要不符）：诚实失败，不猜测
             raise SkillContentDriftError(slug, manifest.content_digest, "")
-        if content.manifest.content_digest != manifest.content_digest:
-            raise SkillContentDriftError(
-                slug, manifest.content_digest, content.manifest.content_digest
-            )
-        return content
+        return SkillContent(manifest=manifest, body=body)
 
     async def _body_for(self, manifest: SkillManifest, *, pin: SkillPin | None) -> str | None:
         """固定版本正文检索：当前工作区摘要一致则用之，否则按记录提交 git show。"""

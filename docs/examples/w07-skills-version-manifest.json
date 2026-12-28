@@ -1,0 +1,64 @@
+{
+  "generated_at": "2026-12-28T09:27:21+00:00",
+  "generator": "scripts/validate_skills.py",
+  "note": "W07 版本清单交付物；审核状态以数据库为准（此处为发布前快照）",
+  "skills": [
+    {
+      "slug": "course-study",
+      "name": "课程学习",
+      "description": "辅助课程材料的学习计划与进度小结（只读，不外发）",
+      "version": "1.0.0",
+      "content_digest": "42c1f813e20c774c15346d8bf50327f81a7bad9776bc282667388f7137219bba",
+      "git_commit": "34b11f3f0d621bfcafba98b287b3fb424da497ee",
+      "allowed_tools": [
+        "sample.text_stats",
+        "sample.now"
+      ],
+      "ok": true,
+      "violations": []
+    },
+    {
+      "slug": "daily-digest",
+      "name": "每日摘要",
+      "description": "汇总当日文本素材，生成结构化每日摘要（只读，不外发）",
+      "version": "1.0.0",
+      "content_digest": "ebae38fb5684e515a4f4b1e416863235ace05ffe1aad9329637da4a08a96e5a6",
+      "git_commit": "34b11f3f0d621bfcafba98b287b3fb424da497ee",
+      "allowed_tools": [
+        "sample.text_stats",
+        "sample.now"
+      ],
+      "ok": true,
+      "violations": []
+    },
+    {
+      "slug": "research-notes",
+      "name": "调研笔记",
+      "description": "对调研素材做结构化笔记整理（只读，不外发）",
+      "version": "1.0.0",
+      "content_digest": "0c11b9a32d9f3d8340e965447b262b4dca73cde9a502d97a9af128eaeffd1fe5",
+      "git_commit": "34b11f3f0d621bfcafba98b287b3fb424da497ee",
+      "allowed_tools": [
+        "sample.text_stats",
+        "sample.echo"
+      ],
+      "ok": true,
+      "violations": []
+    },
+    {
+      "slug": "task-triage",
+      "name": "任务分诊",
+      "description": "对待办任务做优先级分诊与归类建议（只读，不外发）",
+      "version": "1.0.0",
+      "content_digest": "a953557afc91973d208ad749cae9e14662a39657a527e72a5b2c7d2a5d9c235f",
+      "git_commit": "34b11f3f0d621bfcafba98b287b3fb424da497ee",
+      "allowed_tools": [
+        "sample.text_stats",
+        "sample.echo",
+        "sample.now"
+      ],
+      "ok": true,
+      "violations": []
+    }
+  ]
+}
