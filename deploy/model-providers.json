@@ -1,0 +1,23 @@
+{
+  "providers": [
+    {
+      "id": "spark",
+      "kind": "private_net",
+      "base_url": "https://myllmapi.naturedao.tech",
+      "models": ["emerald"],
+      "api_key_file": "~/.codex/emerald.key",
+      "quality_score": 8.0,
+      "price": null,
+      "notes": "W00 探测六项能力通过（environment.md §3.1）；qwen4 推理模型；无报价接口，价格未知记 null"
+    },
+    {
+      "id": "commercial-sim",
+      "kind": "cloud",
+      "base_url": "https://commercial-sim.example.invalid",
+      "models": ["commercial-sim-1"],
+      "quality_score": 6.0,
+      "simulated": true,
+      "notes": "本环境无获准商业 API：HTTP 模拟器代替（如实标记）；.example.invalid 域名不会真实到达"
+    }
+  ]
+}
