@@ -1,15 +1,15 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** S1 进行中 → W01、W02、W10、W12 骨架、W13 CI 起步已完成（2026-12-27/28），下一步进入 S2：W05 策略与审批（先冻结策略端口）。
+**当前阶段** S1 完成 → S2 进行中：W05 策略与审批已完成（2026-12-28，策略端口已冻结），下一步 W03 持久化执行。
 
 ## 阶段状态
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | S0 可行性 | W00 环境核查与基线 | ✅ 完成（2026-12-27） |
-| S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ⏳ 进行中（W01 ✅、W02 ✅ 2026-12-27；W10 ✅ 2026-12-28；W12 骨架 ✅ 2026-12-28） |
-| S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | 未开始 |
+| S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ✅ 完成（W01/W02 2026-12-27；W10/W12 骨架/W13 起步 2026-12-28） |
+| S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | ⏳ 进行中（W05 ✅ 2026-12-28） |
 | S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 未开始 |
 | S4 用户工作流 | W12 完整、W14 学习助手 | 未开始 |
 | S5 交付 | W13 汇总、W15 发布验收 | 未开始 |
@@ -24,7 +24,7 @@
 | W10 | 项目与成果 | W01 | ✅ 完成 | 验收记录 docs/acceptance/W10-AT10.md；ADR-0003；契约快照已更新 |
 | W12 | 交互客户端 | W02 契约 | 🔄 骨架完成 | 验收记录 docs/acceptance/W12-AT12-skeleton.md；ADR-0004；完整实现待 S4 |
 | W13 | 运维与评测 | W01 起步 | 🔄 CI 起步完成 | 验收记录 docs/acceptance/W13-ci-start.md；.github/workflows/ci.yml 已入库；全量与 AT13 随 S5 汇总阶段 |
-| W05 | 策略与审批 | W02 | 待开始 | 先冻结策略端口（W04/W07 前置） |
+| W05 | 策略与审批 | W02 | ✅ 完成 | 验收记录 docs/acceptance/W05-AT05.md；ADR-0005；提交 a7506b7；PolicyPort 已冻结（W04/W07 前置就绪） |
 | W03 | 持久化执行 | W02 | 待开始 | |
 | W04 | 模型网关 | W01、W05 端口 | 待开始 | Spark 已探测通过，见 environment.md |
 | W07 | 工具与技能 | W05、W10 | 待开始 | |
@@ -144,8 +144,34 @@ node_modules 守卫）、空库迁移与升级测试 3 项（tests/integration/t
 4. 踩坑记录：ruff 要求超集比较写法（app_tables >= EXPECTED_TABLES）；密钥扫描模式会命中
    裸 postgres://user:pass@ URL，工作流因此不硬编码数据库 URL（复用 compose 默认）。
 
+## W05 阶段报告（2026-12-28）
+
+**交付物**：策略领域（数据分级/风险 L0-L5/动作效果，纯函数评估、顺序冻结、默认拒绝），
+动作摘要与操作键，审批与账本状态机，PolicyPort/ReceiptQuery 端口（冻结供 W04/W07），
+approvals/operations 表与迁移 0004（部分唯一索引），ApprovalService（请求/决定/受批执行/
+派发/确认/未知/对账），审批 HTTP 端点（列表/决定/账本），前端审批面板与 MSW handlers，
+mock worker --with-approval 演示链路，契约快照与 schema.d.ts 更新，
+验收记录 W05-AT05.md，ADR-0005。
+
+**结论**：
+1. AT05 全部操作与通过条件在真实 PostgreSQL 验证：双设备并发批准仅一次有效决定，篡改与
+   到期均不得执行，结果未知进入 NEEDS_REVIEW 且对账后恢复无重复提交（下游计数恒为 1）；
+   公网域名（ziya.naturedao.tech）完成审批链路真实联调（外发为 DemoSender 模拟，诚实标记）。
+2. PolicyPort 冻结：W04 模型出站与 W07 工具调用必须产出 ActionProposal 并经策略评估，
+   不得绕过策略直接外发。
+3. 诚实标记：真实工具回执查询（W07）、真实租约校验（W03）、浏览器端审批体验（W12 完整）
+   未验证，已在验收记录逐项标注。
+4. 踩坑记录：decide 的任务触发名须与状态机一致（过去式 approved/rejected）；审批请求幂等
+   比较需以原审批有效期重算摘要以隔离时间漂移；execute_approved 采用账本优先分派使恢复
+   场景语义准确；gen-types.sh 仓库根路径错误（issue #19）。
+
+**回归**：make ci 全绿（单元 217 / 集成 50 / web 13 项 / contract-check / 密钥扫描）；
+证据：docs/acceptance/evidence/2026-12-28-W05-regression.log。
+
 ## 更新日志
 
+- 2026-12-28：W05 策略与审批完成（M05，AT05 代码级验收通过，公网审批链路真实联调），
+  feat/W05-policy-approval 合并回 main；S2 开局，PolicyPort 冻结，下一步 W03 持久化执行。
 - 2026-12-28：GitHub Actions 首次运行失败（npm ci ERESOLVE：openapi-typescript 对等依赖与 TS7 冲突），
   移除 apps/web 冗余依赖修复（fix/W13-ci-npm-peer）；第二次运行全步骤通过，CI 流水线首次全绿。
   uv.lock 清华镜像在 runner 侧可达（issue #12 疑虑排除）。
