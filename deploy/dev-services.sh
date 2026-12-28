@@ -14,7 +14,7 @@ case "${1:-help}" in
     cd "$REPO_DIR"
     mkdir -p var
     if ! is_running "uvicorn apps.api.main:app"; then
-      setsid nohup env PUBLIC_ORIGIN="$PUBLIC_ORIGIN" uv run uvicorn apps.api.main:app +        --host 127.0.0.1 --port "$API_PORT" > var/atlas-api.log 2>&1 < /dev/null &
+      setsid nohup env PUBLIC_ORIGIN="$PUBLIC_ORIGIN" uv run uvicorn apps.api.main:app --host 127.0.0.1 --port "$API_PORT" > var/atlas-api.log 2>&1 < /dev/null &
       echo "API 已启动：http://127.0.0.1:$API_PORT（日志 var/atlas-api.log）"
     fi
     if ! is_running "frpc -c $REPO_DIR/var/frp/frpc.toml"; then

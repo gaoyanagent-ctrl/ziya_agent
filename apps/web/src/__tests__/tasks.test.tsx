@@ -1,0 +1,32 @@
+/* 任务列表与创建组件测试（MSW 模拟后端）。 */
+
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { TasksPage } from "../pages/TasksPage";
+import { renderPage } from "./helpers";
+
+describe("TasksPage", () => {
+  it("渲染任务列表", async () => {
+    renderPage(<TasksPage />, "/");
+    await waitFor(() => {
+      expect(screen.getByText("整理本周 LangGraph 官方文档变化并附出处")).toBeInTheDocument();
+    });
+    expect(screen.getByText("QUEUED")).toBeInTheDocument();
+  });
+
+  it("提交创建任务（自动携带 Idempotency-Key）", async () => {
+    const user = userEvent.setup();
+    renderPage(<TasksPage />, "/");
+    await waitFor(() => screen.getByRole("button", { name: "提交任务" }));
+
+    await user.type(screen.getByLabelText("目标"), "调研 frp 0.68 新特性");
+    await user.click(screen.getByRole("button", { name: "提交任务" }));
+
+    // MSW 处理器校验 Idempotency-Key；缺失会返回 400 并渲染错误。
+    // 提交成功后页面清空目标输入（按钮随之回到禁用态属预期行为）。
+    await waitFor(() => {
+      expect(screen.getByLabelText("目标")).toHaveValue("");
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});

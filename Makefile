@@ -1,8 +1,10 @@
 .PHONY: bootstrap lint typecheck test-unit test-integration postgres-up \
-    contract-check test-e2e eval-offline smoke-staging backup-verify ci
+    contract-check test-e2e eval-offline smoke-staging backup-verify ci \
+    web-install web-typecheck web-test web-build web-gen-types
 
 UV ?= uv
 COMPOSE := docker compose -f deploy/docker-compose.yml
+NPM_REGISTRY := https://registry.npmmirror.com
 
 bootstrap:
 	$(UV) sync
@@ -32,6 +34,21 @@ test-e2e:
 	@echo "test-e2e: 未落地 —— W12 Playwright 落地后实现" >&2
 	@exit 1
 
+web-install:
+	cd apps/web && npm install --registry $(NPM_REGISTRY)
+
+web-typecheck:
+	cd apps/web && npx tsc --noEmit
+
+web-test:
+	cd apps/web && npx vitest run
+
+web-build:
+	cd apps/web && npx vite build
+
+web-gen-types:
+	bash apps/web/scripts/gen-types.sh
+
 eval-offline:
 	@echo "eval-offline: 未落地 —— W13/Q06 评测集落地后实现" >&2
 	@exit 1
@@ -46,4 +63,4 @@ backup-verify:
 
 ci: lint typecheck test-unit test-integration contract-check
 	bash scripts/ci-secret-scan.sh
-	@echo "CI 本地序列通过（端到端/评测/冒烟/备份门禁待 W12/W13 落地）"
+	@echo "CI 本地序列通过（前端门禁：make web-typecheck / web-test / web-build，W13 纳入流水线）"

@@ -1,14 +1,14 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** S1 进行中 → W01、W02、W10 已完成（2026-12-27/28），下一步 W12 交互客户端骨架。
+**当前阶段** S1 进行中 → W01、W02、W10 已完成（2026-12-27/28），W12 交互客户端骨架已完成（2026-12-28），下一步 W13 CI 起步。
 
 ## 阶段状态
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | S0 可行性 | W00 环境核查与基线 | ✅ 完成（2026-12-27） |
-| S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ⏳ 进行中（W01 ✅、W02 ✅ 2026-12-27；W10 ✅ 2026-12-28） |
+| S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ⏳ 进行中（W01 ✅、W02 ✅ 2026-12-27；W10 ✅ 2026-12-28；W12 骨架 ✅ 2026-12-28） |
 | S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | 未开始 |
 | S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 未开始 |
 | S4 用户工作流 | W12 完整、W14 学习助手 | 未开始 |
@@ -22,7 +22,7 @@
 | W01 | 身份与设备 | W00 | ✅ 完成 | 验收记录 docs/acceptance/W01-AT01.md；提交 a43e392 |
 | W02 | 任务与事件 | W01 | ✅ 完成 | 验收记录 docs/acceptance/W02-AT02.md；提交 5eff80a；契约快照 docs/contracts/openapi.json |
 | W10 | 项目与成果 | W01 | ✅ 完成 | 验收记录 docs/acceptance/W10-AT10.md；ADR-0003；契约快照已更新 |
-| W12 | 交互客户端 | W02 契约 | 待开始 | S1 先做骨架 + MSW |
+| W12 | 交互客户端 | W02 契约 | 🔄 骨架完成 | 验收记录 docs/acceptance/W12-AT12-skeleton.md；ADR-0004；完整实现待 S4 |
 | W13 | 运维与评测 | W01 起步 | 待开始 | CI 本地序列已建立并含 contract-check（W02 落地）；W13 全量未开始 |
 | W05 | 策略与审批 | W02 | 待开始 | 先冻结策略端口（W04/W07 前置） |
 | W03 | 持久化执行 | W02 | 待开始 | |
@@ -107,7 +107,29 @@ Compose 成果卷（atlas-artifacts）。
 5. 踩坑记录：测试中未关闭的 DB 会话以 idle-in-transaction 持锁阻塞后续 TRUNCATE
    （已在夹具中显式关闭）；TestClient 默认重抛服务端异常，故障注入测试需 pytest.raises 捕获。
 
+## W12 骨架阶段报告（2026-12-28）
+
+**交付物**：apps/web 前端骨架（Vite 8 + React 19 + TS7 严格模式 + react-query 5 + react-router 8）、
+MSW 模拟后端与组件测试 9 项、API 客户端（CSRF/幂等键/SSE）、后端 SPA catch-all 挂载
+（/api/ JSON 404 契约不变）、集成测试 3 项（test_web_spa.py）、Makefile web-* 目标、
+ADR-0004、验收记录 W12-AT12-skeleton.md、dev-services.sh 启动行损坏修复。
+
+**结论**：
+1. 骨架验收通过：组件测试 9/9（MSW 模拟，如实标记）、tsc 零错误、生产构建成功、
+   SPA 经真实 TestClient 与公网真实 HTTP 验证（ziya.naturedao.tech 同源服务）、
+   后端 make ci 全绿（单元 157 / 集成 37 / 契约快照未变）。
+2. 技术决策集中于 ADR-0004（npm 替代 pnpm、TS7 与 openapi-typescript 隔离生成、
+   sessionStorage CSRF、uvicorn 同源 serving SPA、MSW 优先、PWA 仅 manifest 等 9 条）。
+3. 诚实标记未验证：浏览器真实 E2E（Playwright）、真实设备 360×800/1440×900、
+   PWA 安装与离线用例——均随 W12 完整阶段（S4）补做。
+4. 踩坑记录：openapi-typescript 7.13 JS API 与 TS7 不兼容（issue #18，隔离 TS5 生成规避）；
+   dev-services.sh 启动行残留损坏字符（历史 heredoc 事故，本分支修复）；
+   vitest 中使用 useParams 的页面组件必须包在匹配路径的 Routes 内渲染，否则参数为空。
+
 ## 更新日志
+
+- 2026-12-28：W12 骨架完成（M12 交互客户端骨架，AT12 骨架子集验收通过），feat/W12-web-skeleton 合并回 main；
+  前端由同一 uvicorn 在 https://ziya.naturedao.tech/ 提供（同源会话/CSRF），登录后即可操作任务/项目/成果。
 
 - 2026-12-28：部署公网测试入口 https://ziya.naturedao.tech（nginx TLS + frp 隧道 → 本机 127.0.0.1:8090 uvicorn；
   deploy/dev-services.sh 管理服务进程）。真实 HTTP 验证：登录/上传/下载/导出/SSE 全通过；issue #17 部分处置。

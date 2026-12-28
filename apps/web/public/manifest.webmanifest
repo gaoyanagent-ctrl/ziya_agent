@@ -1,0 +1,10 @@
+{
+  "name": "Atlas · ziya 个人助理",
+  "short_name": "Atlas",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f9fafb",
+  "theme_color": "#1f2937",
+  "lang": "zh-CN",
+  "icons": []
+}

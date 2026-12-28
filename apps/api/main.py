@@ -14,10 +14,11 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from apps.api.config import Settings
@@ -158,6 +159,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(projects_router.router)
     app.include_router(health.probe_router)
     app.include_router(health.router)
+
+    # W12 骨架：前端构建产物存在时挂载 SPA（注册顺序在全部 API 路由之后）。
+    # 静态资源直接回文件；未知前端路径回 index.html（客户端路由）；
+    # api/ 前缀保持契约 404 JSON，不落入 SPA 回退。
+    web_dist = Path(__file__).resolve().parents[2] / "apps" / "web" / "dist"
+    if (web_dist / "index.html").exists():
+        dist_resolved = web_dist.resolve()
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def spa_fallback(full_path: str) -> FileResponse:
+            if full_path.startswith("api/"):
+                raise ApiError(404, "NOT_FOUND", "资源不存在")
+            candidate = (web_dist / full_path).resolve()
+            if full_path and candidate.is_file() and candidate.is_relative_to(dist_resolved):
+                return FileResponse(candidate)
+            return FileResponse(web_dist / "index.html")
+
     return app
 
 
