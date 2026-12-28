@@ -64,6 +64,9 @@ class ActionEffect(StrEnum):
     HOST_SECRET = "host_secret"  # 读取宿主密钥（L5：Agent 路径硬拒绝）
     PRIVILEGE_ESCALATION = "privilege_escalation"  # 提权（L5）
     POLICY_MODIFY = "policy_modify"  # 修改策略（L5）
+    # W04 模型网关出站效果（ADR-0007 扩展；基线风险见表）
+    MODEL_PRIVATE_INFERENCE = "model_private_inference"  # 私网批准模型推理（L1）
+    MODEL_CLOUD_EGRESS = "model_cloud_egress"  # 商业云模型出站（L3，计入出站效果集）
 
 
 # 效果 → 基线风险（Atlas-02 §M05 表）；提案风险与基线不一致时取更高者。
@@ -81,15 +84,19 @@ EFFECT_BASE_RISK: dict[ActionEffect, RiskLevel] = {
     ActionEffect.HOST_SECRET: RiskLevel.L5,
     ActionEffect.PRIVILEGE_ESCALATION: RiskLevel.L5,
     ActionEffect.POLICY_MODIFY: RiskLevel.L5,
+    ActionEffect.MODEL_PRIVATE_INFERENCE: RiskLevel.L1,
+    ActionEffect.MODEL_CLOUD_EGRESS: RiskLevel.L3,
 }
 
 # 产生外部出口的效果（数据边界检查的对象）。
+# 云模型出站计入；私网推理不跨私网边界，不计入（ADR-0007）。
 EGRESS_EFFECTS: frozenset[ActionEffect] = frozenset(
     {
         ActionEffect.EXTERNAL_SEND,
         ActionEffect.PUBLISH,
         ActionEffect.SITE_LOGIN,
         ActionEffect.WEB_QUERY,
+        ActionEffect.MODEL_CLOUD_EGRESS,
     }
 )
 
@@ -104,7 +111,8 @@ class PolicyDecision(StrEnum):
 APPROVAL_TTL = timedelta(hours=24)
 
 #: 策略表版本：绑定值之一；策略表变更须递增并走 ADR。
-POLICY_VERSION = "w05-1"
+# w04-1：W04 新增模型网关出站效果（ADR-0007）；旧版本批准摘要随之失效（设计内建）。
+POLICY_VERSION = "w04-1"
 
 
 @dataclass(frozen=True)

@@ -46,6 +46,7 @@ from atlas.application.execution import (
 )
 from atlas.application.task import TaskService
 from atlas.domain.policy import (
+    POLICY_VERSION,
     ActionEffect,
     ActionProposal,
     DataLevel,
@@ -361,7 +362,7 @@ def initial_state(claim: LeaseClaim, plan: list) -> dict:
         "project_id": claim.task.project_id,
         "kind": claim.task.kind,
         "goal": claim.task.goal,
-        "policy_version": "w05-1",
+        "policy_version": POLICY_VERSION,
         "plan": plan,
         "cursor": 0,
         "context_refs": [],
