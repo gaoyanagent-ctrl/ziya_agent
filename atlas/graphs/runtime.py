@@ -40,7 +40,8 @@ class GraphRuntime:
         default=lambda _aid: _always(None)  # type: ignore[arg-type]
     )
     #: 批准后外部执行（操作账本 ledger-first，至多一次）
-    execute_approved: Callable[[str], Awaitable[dict[str, Any]]] | None = None
+    #: 批准后外部执行：接收审批 id 与完整提案上下文（操作账本 ledger-first）
+    execute_approved: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
     #: 退避睡眠（测试注入快速替身）
     sleep: Callable[[float], Awaitable[None]] = field(default=asyncio.sleep)
 

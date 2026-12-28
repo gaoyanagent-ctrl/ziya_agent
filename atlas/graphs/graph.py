@@ -197,6 +197,7 @@ def build_graph(
                 "cursor": new_cursor,
                 "heavy": tool.heavy,
                 "graph_version": graph_version,
+                "remaining_steps": len(plan) - new_cursor,
             }
         )
         return {
@@ -269,14 +270,27 @@ def build_graph(
                 }
             )
             return {"route_hint": "check"}  # 理论不达：interrupt 会挂起
-        return {"outcome": "rejected", "route_hint": "finish"}
+        if state_name == ApprovalState.REJECTED.value:
+            return {"outcome": "rejected", "route_hint": "finish"}
+        # EXPIRED / 记录缺失：失败而非静默放行（诚实失败）
+        return {
+            "outcome": "failed",
+            "errors": [
+                *(state.get("errors") or []),
+                _err("APPROVAL_STATE_UNKNOWN", f"审批状态不可执行：{state_name or '缺失'}"),
+            ],
+            "route_hint": "finish",
+        }
 
     async def execute_external(state: AtlasGraphState) -> dict:
         ref = str(state.get("approval_ref") or "")
         approval_id = ref.split(":", 1)[1] if ":" in ref else ""
         plan = state.get("plan") or []
         cursor = int(state.get("cursor") or 0)
-        step_id = str((plan[cursor] if cursor < len(plan) else {}).get("step_id", ""))
+        step_def = plan[cursor] if cursor < len(plan) else {}
+        step_id = str(step_def.get("step_id", ""))
+        step_tool_name = str(step_def.get("tool", ""))
+        tool_def = tool_registry.get(step_tool_name)
         if runtime.execute_approved is None or not approval_id:
             return {
                 "outcome": "failed",
@@ -285,8 +299,18 @@ def build_graph(
                     _err("APPROVAL_UNAVAILABLE", "审批执行通道未接入", step_id),
                 ],
             }
+        # 恢复执行需要完整提案上下文：与 approval_request 相同方式确定性重建，
+        # 摘要绑定校验由操作账本（W05）完成
+        context = {
+            "task_id": str(state.get("task_id", "")),
+            "owner_id": str(state.get("owner_id", "")),
+            "step_id": step_id,
+            "tool": step_tool_name,
+            "effect": tool_def.effect if tool_def else "",
+            "args": dict(step_def.get("args") or {}),
+        }
         try:
-            receipt = await runtime.execute_approved(approval_id)
+            receipt = await runtime.execute_approved(approval_id, context)
         except Exception as exc:  # ApprovalError 等：按错误码分派
             code = str(getattr(exc, "code", "APPROVAL_EXECUTE_FAILED"))
             if code == "OPERATION_NEEDS_REVIEW":

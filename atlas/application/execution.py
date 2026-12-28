@@ -32,6 +32,8 @@ HEARTBEAT_SECONDS = 15
 RECLAIM_SCAN_SECONDS = 15
 #: 重任务槽位不可用时的延迟排队秒数（§3.2 第 2 条：禁止忙等）
 SLOT_RETRY_DELAY_SECONDS = 30
+#: 重任务槽位名（浏览器与编译共享；§3.2 第 2 条）
+HEAVY_SLOT_NAME = "heavy"
 #: 当前图版本（注册表见 atlas/graphs/registry.py；旧图兼容见 ADR-0006）
 GRAPH_VERSION = "w03-1"
 
@@ -328,6 +330,52 @@ class ExecutionService:
             raise LeaseLostError(claim.run.id, details={"epoch": claim.run.epoch})
         self._db.commit()
 
+    async def abandon_run(self, claim: LeaseClaim) -> None:
+        """仅失活运行行、不改任务状态（任务已被外部路径终结时使用）。"""
+        now = self._clock.now()
+        ok = await self._runs.fenced_touch(
+            claim.run.id, claim.run.epoch, claim.worker_id, now=now, active=False
+        )
+        if not ok:
+            self._db.rollback()
+            raise LeaseLostError(claim.run.id, details={"epoch": claim.run.epoch})
+        self._db.commit()
+
+    async def mark_needs_review(
+        self, claim: LeaseClaim, *, reason: str = "", trace_id: str = ""
+    ) -> TaskRecord:
+        """写效果未知：RUNNING/PAUSING/CANCELLING → NEEDS_REVIEW（§3.1 核查分支）。"""
+        task = await self._tasks.lock_by_id(claim.task.id)
+        if task is None:
+            self._db.rollback()
+            raise TaskError("TASK_NOT_FOUND", "任务不存在", status=404)
+        target = internal_transition(task.status, "unknown_effect")
+        if target is None:
+            self._db.rollback()
+            raise TaskError(
+                "TASK_STATE_CONFLICT",
+                "当前状态不能进入核查",
+                status=409,
+                details={"status": task.status.value},
+            )
+        now = self._clock.now()
+        ok = await self._runs.fenced_touch(
+            claim.run.id, claim.run.epoch, claim.worker_id, now=now, active=False
+        )
+        if not ok:
+            self._db.rollback()
+            raise LeaseLostError(claim.run.id, details={"epoch": claim.run.epoch})
+        task.status = target
+        task.version += 1
+        task.updated_at = now
+        await self._tasks.update(task)
+        extra: dict = {"epoch": claim.run.epoch}
+        if reason:
+            extra["reason"] = reason
+        await self._append_event(task, "task.status", trace_id=trace_id, extra=extra)
+        self._db.commit()
+        return task
+
     # -- 延迟排队（重任务槽位不可用等暂时性等待） --
 
     async def defer_to_retry_wait(
@@ -392,7 +440,7 @@ class ExecutionService:
             await self._runs.update(run)
             self._db.commit()
             return "skipped"
-        unknown = await self._has_unknown_write(run.task_id)
+        unknown = await self.has_unknown_write(run.task_id)
         now = self._clock.now()
         action: str
         if task.status is TaskStatus.RUNNING:
@@ -442,7 +490,7 @@ class ExecutionService:
         self._db.commit()
         return action
 
-    async def _has_unknown_write(self, task_id: str) -> bool:
+    async def has_unknown_write(self, task_id: str) -> bool:
         """操作账本中是否存在已发出但无回执的写操作（PREPARED/DISPATCHED 未终结）。"""
         records = await self._operations.list_for_task(task_id)
         return any(r.state in (OperationState.PREPARED, OperationState.DISPATCHED) for r in records)

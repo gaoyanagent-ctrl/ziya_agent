@@ -58,6 +58,13 @@ TOOLS: dict[str, FakeTool] = {
             requires_approval=True,
             effect="write_workspace",
         ),
+        # L3 效果（modify_branch）触发审批且无需重新认证：AT03 中断/恢复链路用
+        FakeTool(
+            "fake.approved_write",
+            read_only=False,
+            requires_approval=True,
+            effect="modify_branch",
+        ),
         FakeTool("fake.heavy_build", read_only=False, heavy=True),
         FakeTool("fake.flaky_read", read_only=True),
         FakeTool("fake.unknown_write", read_only=False),
