@@ -9,7 +9,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,7 @@ from atlas.adapters.models import (
     ArtifactRow,
     AuditRow,
     AuthAttemptRow,
+    HeavySlotRow,
     IdempotencyKeyRow,
     OperationRow,
     ProjectRow,
@@ -32,6 +34,7 @@ from atlas.domain.policy import ApprovalState, DataLevel, OperationState, RiskLe
 from atlas.domain.task import DEFAULT_PROJECT_NAME, TaskStatus
 from atlas.ports.artifact import ArtifactRecord
 from atlas.ports.auth import SessionRecord, UserRecord
+from atlas.ports.execution import HeavySlotRecord
 from atlas.ports.operations import ApprovalRecord, OperationRecord
 from atlas.ports.task import (
     IdempotencyRecord,
@@ -400,6 +403,29 @@ class SqlTaskRepository:
         )
         return [self._to_record(r) for r in self._db.scalars(stmt)]
 
+    async def lock_by_id(self, task_id: str) -> TaskRecord | None:
+        """调度器内部用（W03 回收器）：不限 owner 锁定任务行。"""
+        stmt = select(TaskRow).where(TaskRow.id == uuid.UUID(task_id)).with_for_update()
+        row = self._db.scalar(stmt)
+        return self._to_record(row) if row is not None else None
+
+    async def claim_candidate(self, now: datetime) -> TaskRecord | None:
+        """W03 租约领取候选（Atlas-02 §3.2 第 1 条）：QUEUED/RETRY_WAIT 且到期，
+        按 priority 降序、available_at 与 id 升序，FOR UPDATE SKIP LOCKED。
+        锁随领取事务提交释放；外部调用不得持有本事务。"""
+        stmt = (
+            select(TaskRow)
+            .where(
+                TaskRow.status.in_([TaskStatus.QUEUED.value, TaskStatus.RETRY_WAIT.value]),
+                TaskRow.available_at <= now,
+            )
+            .order_by(TaskRow.priority.desc(), TaskRow.available_at.asc(), TaskRow.id.asc())
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+        row = self._db.scalar(stmt)
+        return self._to_record(row) if row is not None else None
+
     async def count_for_project(self, project_id: str) -> int:
         return (
             self._db.scalar(
@@ -534,6 +560,7 @@ class SqlRunRepository:
             created_at=row.created_at,
             updated_at=row.updated_at,
             checkpoint_ref=row.checkpoint_ref,
+            active=row.active,
         )
 
     async def add(self, run: RunRecord) -> None:
@@ -547,6 +574,7 @@ class SqlRunRepository:
             attempt=run.attempt,
             remaining_steps=run.remaining_steps,
             checkpoint_ref=run.checkpoint_ref,
+            active=run.active,
         )
         row.created_at = run.created_at
         self._db.add(row)
@@ -573,8 +601,80 @@ class SqlRunRepository:
         row.checkpoint_ref = run.checkpoint_ref
         row.attempt = run.attempt
         row.remaining_steps = run.remaining_steps
+        row.active = run.active
         row.updated_at = run.updated_at
         self._db.flush()
+
+    async def get_by_id(self, run_id: str) -> RunRecord | None:
+        row = self._db.get(RunRow, uuid.UUID(run_id))
+        return self._to_record(row) if row is not None else None
+
+    async def heartbeat(
+        self, run_id: str, epoch: int, worker_id: str, *, now: datetime, lease_until: datetime
+    ) -> bool:
+        """条件续租：匹配 run_id、epoch、当前租约持有者且租约未过期（fencing）。"""
+        result = self._db.execute(
+            update(RunRow)
+            .where(
+                RunRow.id == uuid.UUID(run_id),
+                RunRow.epoch == epoch,
+                RunRow.lease_owner == worker_id,
+                RunRow.active.is_(True),
+                RunRow.lease_until.is_not(None),
+                RunRow.lease_until > now,
+            )
+            .values(lease_until=lease_until, updated_at=now)
+        )
+        return result.rowcount == 1
+
+    async def fenced_touch(
+        self,
+        run_id: str,
+        epoch: int,
+        worker_id: str,
+        *,
+        now: datetime,
+        lease_until: datetime | None = None,
+        checkpoint_ref: str | None = None,
+        remaining_steps: int | None = None,
+        active: bool | None = None,
+    ) -> bool:
+        """栅栏式进度提交（Atlas-02 §3.2 第 1 条）：匹配 run_id、epoch 与当前租约。"""
+        values: dict = {"updated_at": now}
+        if lease_until is not None:
+            values["lease_until"] = lease_until
+        if checkpoint_ref is not None:
+            values["checkpoint_ref"] = checkpoint_ref
+        if remaining_steps is not None:
+            values["remaining_steps"] = remaining_steps
+        if active is not None:
+            values["active"] = active
+        result = self._db.execute(
+            update(RunRow)
+            .where(
+                RunRow.id == uuid.UUID(run_id),
+                RunRow.epoch == epoch,
+                RunRow.lease_owner == worker_id,
+                RunRow.active.is_(True),
+                RunRow.lease_until.is_not(None),
+                RunRow.lease_until > now,
+            )
+            .values(**values)
+        )
+        return result.rowcount == 1
+
+    async def find_expired(self, now: datetime, limit: int = 50) -> list[RunRecord]:
+        stmt = (
+            select(RunRow)
+            .where(
+                RunRow.active.is_(True),
+                RunRow.lease_until.is_not(None),
+                RunRow.lease_until < now,
+            )
+            .order_by(RunRow.lease_until.asc())
+            .limit(limit)
+        )
+        return [self._to_record(r) for r in self._db.scalars(stmt)]
 
 
 class SqlArtifactRepository:
@@ -801,3 +901,70 @@ class SqlOperationRepository:
             raise RuntimeError(f"operation not found: {operation.id}")
         self._apply(row, operation)
         self._db.flush()
+
+
+class SqlHeavySlotRepository:
+    """跨进程重任务槽位仓储（W03）。flush-only：事务提交由应用服务负责。"""
+
+    def __init__(self, db: Session):
+        self._db = db
+
+    def _to_record(self, row: HeavySlotRow) -> HeavySlotRecord:
+        return HeavySlotRecord(
+            slot_name=row.slot_name,
+            holder_run_id=str(row.holder_run_id) if row.holder_run_id else "",
+            holder_task_id=str(row.holder_task_id) if row.holder_task_id else "",
+            holder_worker=row.holder_worker,
+            lease_until=row.lease_until,
+            epoch=row.epoch,
+        )
+
+    async def ensure(self, slot_name: str) -> None:
+        # 槽位行可能被清理（测试截断等）；申请时自动补种
+        stmt = (
+            pg_insert(HeavySlotRow)
+            .values(slot_name=slot_name, epoch=0, holder_worker="")
+            .on_conflict_do_nothing(index_elements=["slot_name"])
+        )
+        self._db.execute(stmt)
+
+    async def get_for_update(self, slot_name: str) -> HeavySlotRecord | None:
+        row = self._db.scalar(
+            select(HeavySlotRow).where(HeavySlotRow.slot_name == slot_name).with_for_update()
+        )
+        return self._to_record(row) if row is not None else None
+
+    async def save(self, slot: HeavySlotRecord) -> None:
+        row = self._db.get(HeavySlotRow, slot.slot_name)
+        if row is None:  # 不变量：服务层先 ensure
+            raise RuntimeError(f"slot not found: {slot.slot_name}")
+        row.holder_run_id = uuid.UUID(slot.holder_run_id) if slot.holder_run_id else None
+        row.holder_task_id = uuid.UUID(slot.holder_task_id) if slot.holder_task_id else None
+        row.holder_worker = slot.holder_worker
+        row.lease_until = slot.lease_until
+        row.epoch = slot.epoch
+        self._db.flush()
+
+    async def release_run(self, slot_name: str, run_id: str) -> bool:
+        result = self._db.execute(
+            update(HeavySlotRow)
+            .where(
+                HeavySlotRow.slot_name == slot_name,
+                HeavySlotRow.holder_run_id == uuid.UUID(run_id),
+            )
+            .values(holder_run_id=None, holder_task_id=None, holder_worker="", lease_until=None)
+        )
+        return result.rowcount == 1
+
+    async def find_expired(self, now: datetime, limit: int = 50) -> list[HeavySlotRecord]:
+        stmt = (
+            select(HeavySlotRow)
+            .where(
+                HeavySlotRow.holder_run_id.is_not(None),
+                HeavySlotRow.lease_until.is_not(None),
+                HeavySlotRow.lease_until < now,
+            )
+            .order_by(HeavySlotRow.lease_until.asc())
+            .limit(limit)
+        )
+        return [self._to_record(r) for r in self._db.scalars(stmt)]

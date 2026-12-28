@@ -89,6 +89,9 @@ INTERNAL_TRANSITIONS: dict[tuple[TaskStatus, str], TaskStatus] = {
     (TaskStatus.QUEUED, "acquire"): TaskStatus.RUNNING,
     (TaskStatus.RETRY_WAIT, "acquire"): TaskStatus.RUNNING,
     (TaskStatus.PAUSING, "checkpoint_saved"): TaskStatus.PAUSED,
+    # W03 回收分支：PAUSING 中租约过期且检查点未保存，暂停意图未完成，重新排队
+    # （触发名仅用于内部调度分派，非对外契约；见 ADR-0006）。
+    (TaskStatus.PAUSING, "requeue"): TaskStatus.QUEUED,
     (TaskStatus.RUNNING, "waiting_approval"): TaskStatus.WAITING_APPROVAL,
     (TaskStatus.RUNNING, "waiting_input"): TaskStatus.WAITING_INPUT,
     (TaskStatus.WAITING_APPROVAL, "approved"): TaskStatus.QUEUED,
