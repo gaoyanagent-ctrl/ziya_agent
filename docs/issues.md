@@ -21,7 +21,7 @@
 | 14 | P3 | alembic prepend_sys_path DeprecationWarning（未配置 path_separator） | W01 | alembic.ini 已加 path_separator = os，警告消除（W02 验证） | 已处置 |
 | 15 | P3 | SSE 仅经 TestClient 流式读取验证，未经真实 HTTP 服务器/反向代理 | W02 2026-12-27 | TestClient 不经过真实套接字与代理缓冲；W13 预发冒烟复测断线重连与心跳穿透 | 待 W13 |
 | 16 | P3 | ci-secret-scan 的 git grep 只扫描已跟踪文件，新增未跟踪文件需手动补扫 | W01 | W01/W02 已手动 grep 补扫（无命中）；提交后自动纳入 | 已处置 |
-| 17 | P3 | W10 multipart 上传/鉴权下载仅经 TestClient 验证，未经真实 HTTP 服务器/反向代理与浏览器 | W10 2026-12-28 | 与 #15 同类：TestClient 不经过真实套接字、代理缓冲与浏览器附件行为；W13 预发冒烟复测上传下载全链路 | 待 W13 |
+| 17 | P3 | W10 multipart 上传/鉴权下载原仅经 TestClient 验证 | W10 2026-12-28 | 2026-12-28 已经公网域名 ziya.naturedao.tech（nginx+frp→本机 uvicorn）真实验证：登录、上传 201、鉴权下载（附件头/no-store/nosniff）、导出、SSE 实时事件均通过；浏览器端体验与断线重连细节仍待 W12/W13 | 部分处置，余 W12/W13 |
 
 ## 处置规则
 

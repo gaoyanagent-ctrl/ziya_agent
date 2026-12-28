@@ -109,6 +109,8 @@ Compose 成果卷（atlas-artifacts）。
 
 ## 更新日志
 
+- 2026-12-28：部署公网测试入口 https://ziya.naturedao.tech（nginx TLS + frp 隧道 → 本机 127.0.0.1:8090 uvicorn；
+  deploy/dev-services.sh 管理服务进程）。真实 HTTP 验证：登录/上传/下载/导出/SSE 全通过；issue #17 部分处置。
 - 2026-12-28：W10 完成（M10 项目与成果，AT10 代码级验收通过），feat/W10-artifacts 合并回 main；
   代码已推送远端仓库 github.com/gaoyanagent-ctrl/ziya_agent。
 - 2026-12-27：代码基线推送至远端仓库 git@github.com:gaoyanagent-ctrl/ziya_agent.git（main 及 feat/W01-auth、feat/W02-tasks 分支）；推送前密钥扫描通过，无真实凭据入库。
