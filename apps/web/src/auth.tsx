@@ -1,5 +1,6 @@
 /* 认证上下文：登录/登出/会话检查。CSRF 令牌存 sessionStorage（关页即清）。 */
 
+import { useQueryClient } from '@tanstack/react-query';
 import {
   createContext,
   useCallback,
@@ -21,6 +22,7 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const [loggedIn, setLoggedIn] = useState(false);
   const [checking, setChecking] = useState(true);
 
@@ -62,6 +64,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setCsrfToken(null);
       setLoggedIn(false);
+      // W12：登出即清空查询缓存，防止上一用户数据残留。
+      queryClient.clear();
     }
   }, []);
 

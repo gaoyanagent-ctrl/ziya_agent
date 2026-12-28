@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { apiRequest, uploadFile } from "./client";
+import { EventBuffer, type EventEnvelope } from "./events";
 import type {
   ApprovalListResponse,
   ArtifactListResponse,
@@ -15,6 +16,7 @@ import type {
   ProjectSummary,
   TaskEvent,
   TaskListResponse,
+  SessionInfo,
   TaskSnapshot,
 } from "./types";
 
@@ -103,7 +105,9 @@ export function useExport(projectId: string) {
   });
 }
 
-/** SSE 事件流：EventSource 自动携带 Cookie 并在重连时发送 Last-Event-ID。
+/** SSE 事件流（W12 §M12）：以 task_id 和 seq 去重；发现缺口时先补历史
+ * （游标回拨到缺口起点，以 after 重连由服务端重放），再刷新查询缓存；
+ * 网络重连后重新读取任务状态。EventSource 自动携带 Cookie。
  * 服务端帧格式：id=seq、event=事件类型、data=JSON 负载（W02 契约）。 */
 const SSE_EVENT_TYPES = [
   "task.created",
@@ -121,43 +125,82 @@ export function useTaskEvents(taskId: string | undefined): {
   events: TaskEvent[];
   connected: boolean;
   closed: boolean;
+  gapBackfills: number;
 } {
+  const queryClient = useQueryClient();
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [connected, setConnected] = useState(false);
   const [closed, setClosed] = useState(false);
+  const [gapBackfills, setGapBackfills] = useState(0);
 
   useEffect(() => {
     if (!taskId) return;
-    const source = new EventSource("/api/v1/tasks/" + encodeURIComponent(taskId) + "/events");
-    source.onopen = () => setConnected(true);
-    const listeners: Array<[string, (message: MessageEvent) => void]> = [];
-    for (const eventType of SSE_EVENT_TYPES) {
-      const handler = (message: MessageEvent) => {
-        let payload: Record<string, unknown>;
-        try {
-          payload = JSON.parse(message.data) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        if (eventType === "task.finished") setClosed(true);
-        setEvents((previous) => [
-          ...previous,
-          { id: Number(message.lastEventId), event: eventType, data: payload },
-        ]);
-      };
-      source.addEventListener(eventType, handler);
-      listeners.push([eventType, handler]);
-    }
-    source.onerror = () => setConnected(false);
-    return () => {
-      for (const [eventType, handler] of listeners) {
-        source.removeEventListener(eventType, handler);
-      }
-      source.close();
-    };
-  }, [taskId]);
+    const buffer = new EventBuffer(taskId);
+    let source: EventSource | null = null;
+    let disposed = false;
+    let hadError = false;
 
-  return { events, connected, closed };
+    const toTaskEvent = (envelope: EventEnvelope): TaskEvent => ({
+      id: envelope.seq,
+      event: envelope.type,
+      data: envelope.payload,
+    });
+
+    const openStream = (after: number | null) => {
+      if (disposed) return;
+      const base = "/api/v1/tasks/" + encodeURIComponent(taskId) + "/events";
+      const url = after === null ? base : base + "?after=" + after;
+      const next = new EventSource(url);
+      source = next;
+      next.onopen = () => {
+        setConnected(true);
+        if (hadError) {
+          hadError = false;
+          // 网络重连后重新读取任务状态（刷新查询缓存）
+          void queryClient.invalidateQueries({ queryKey: ["task", taskId] });
+          void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+        }
+      };
+      next.onerror = () => {
+        hadError = true;
+        setConnected(false);
+      };
+      for (const eventType of SSE_EVENT_TYPES) {
+        next.addEventListener(eventType, (message: MessageEvent) => {
+          let payload: Record<string, unknown>;
+          try {
+            payload = JSON.parse(message.data) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+          const seq = Number(message.lastEventId);
+          if (!Number.isFinite(seq)) return;
+          const outcome = buffer.push({ seq, type: eventType, payload });
+          if (!outcome.accepted) return; // 重复事件丢弃（seq 去重）
+          if (outcome.gap) {
+            // 缺口：游标回拨到缺口起点，重连补历史，再刷新查询缓存
+            const cursor = outcome.gap.expected - 1;
+            buffer.rewind(cursor);
+            setGapBackfills((count) => count + 1);
+            next.close();
+            openStream(cursor);
+            void queryClient.invalidateQueries({ queryKey: ["task", taskId] });
+            return;
+          }
+          if (eventType === "task.finished") setClosed(true);
+          setEvents(buffer.all.map(toTaskEvent));
+        });
+      }
+    };
+
+    openStream(null);
+    return () => {
+      disposed = true;
+      if (source) source.close();
+    };
+  }, [taskId, queryClient]);
+
+  return { events, connected, closed, gapBackfills };
 }
 
 /* ---- W05 策略与审批 ---- */
@@ -208,5 +251,239 @@ export function useDecideApproval(taskId: string) {
       queryClient.invalidateQueries({ queryKey: ["approvals", taskId] });
       queryClient.invalidateQueries({ queryKey: ["task", taskId] });
     },
+  });
+}
+
+/* ---- W12 完整：健康 / 站内消息 / 知识 / 记忆 / 计划 / 会话 ---- */
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  tz: string;
+  integrations: { spark: boolean; kb: boolean; executor: boolean };
+}
+
+export function useHealth() {
+  return useQuery({
+    queryKey: ["health"],
+    queryFn: () => apiRequest<HealthResponse>("/api/v1/health"),
+    retry: 1,
+  });
+}
+
+export interface NotificationItem {
+  notification_id: string;
+  kind: string;
+  title: string;
+  body: string;
+  channel: string;
+  status: string;
+  attempt: number;
+  read_at: string | null;
+  created_at: string | null;
+}
+
+export function useNotifications(status?: string) {
+  return useQuery({
+    queryKey: ["notifications", status ?? "all"],
+    queryFn: () =>
+      apiRequest<{ items: NotificationItem[] }>(
+        "/api/v1/notifications" + (status ? "?status=" + encodeURIComponent(status) : ""),
+      ),
+  });
+}
+
+export function useMarkNotificationRead() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (notificationId: string) =>
+      apiRequest<NotificationItem>(
+        "/api/v1/notifications/" + encodeURIComponent(notificationId) + "/read",
+        { method: "POST" },
+      ),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
+  });
+}
+
+export interface KnowledgeHit {
+  doc_id: string;
+  rev: number;
+  block: number;
+  title: string;
+  excerpt: string;
+  citation: string;
+  processing_allowed: boolean;
+}
+
+export interface MemoryItem {
+  memory_id: string;
+  project_id: string;
+  state: string;
+  content: string;
+  source_ref: string | null;
+  confidence_basis: string | null;
+  supersedes_id: string | null;
+  expires_at: string | null;
+  version: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface KnowledgeSearchResponse {
+  query: string;
+  project_id: string;
+  items: KnowledgeHit[];
+  restricted: KnowledgeHit[];
+  memories: MemoryItem[];
+  model_context_preview: string;
+}
+
+export function useKnowledgeSearch() {
+  return useMutation({
+    mutationFn: (body: { project_id: string; query: string }) =>
+      apiRequest<KnowledgeSearchResponse>("/api/v1/knowledge/search", {
+        method: "POST",
+        body,
+      }),
+  });
+}
+
+export interface NoteDraft {
+  draft_id: string;
+  source: string;
+  title: string;
+  body: string;
+  tags: string[];
+  written: boolean;
+}
+
+export interface NoteReceipt {
+  doc_id: string;
+  rev: number;
+  rag: boolean;
+  inbox: boolean;
+}
+
+export function useCreateNoteDraft() {
+  return useMutation({
+    mutationFn: (body: { source: string; title: string; body: string; tags: string[] }) =>
+      apiRequest<NoteDraft>("/api/v1/knowledge/notes", { method: "POST", body }),
+  });
+}
+
+export function useConfirmNote() {
+  return useMutation({
+    mutationFn: (draftId: string) =>
+      apiRequest<NoteReceipt>("/api/v1/knowledge/notes/confirm", {
+        method: "POST",
+        body: { draft_id: draftId },
+        idempotencyKey: crypto.randomUUID(),
+      }),
+  });
+}
+
+export function useMemories(projectId: string | undefined) {
+  return useQuery({
+    queryKey: ["memories", projectId],
+    queryFn: () =>
+      apiRequest<{ items: MemoryItem[]; next_cursor: string | null }>(
+        "/api/v1/memories?project_id=" + encodeURIComponent(projectId ?? ""),
+      ),
+    enabled: Boolean(projectId),
+  });
+}
+
+export interface ScheduleOccurrence {
+  at_utc: string;
+  local_time: string;
+}
+
+export interface ScheduleItem {
+  schedule_id: string;
+  project_id: string;
+  name: string;
+  cron_expr: string;
+  timezone: string;
+  next_at: string;
+  enabled: boolean;
+  catchup_policy: string;
+  workflow_template: Record<string, unknown> | null;
+  next_occurrences: ScheduleOccurrence[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ScheduleCreateBody {
+  project_id: string;
+  name: string;
+  cron_expr: string;
+  timezone: string;
+  catchup_policy: "catchup_latest" | "skip";
+  workflow_template?: Record<string, unknown> | null;
+}
+
+export interface ScheduleUpdateBody {
+  name?: string;
+  cron_expr?: string;
+  timezone?: string;
+  workflow_template?: Record<string, unknown> | null;
+  catchup_policy?: "catchup_latest" | "skip";
+  enabled?: boolean;
+}
+
+export function useSchedules() {
+  return useQuery({
+    queryKey: ["schedules"],
+    queryFn: () => apiRequest<{ items: ScheduleItem[] }>("/api/v1/schedules"),
+  });
+}
+
+export function useCreateSchedule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ScheduleCreateBody) =>
+      apiRequest<ScheduleItem>("/api/v1/schedules", { method: "POST", body }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["schedules"] }),
+  });
+}
+
+export function useUpdateSchedule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { scheduleId: string; patch: ScheduleUpdateBody }) =>
+      apiRequest<ScheduleItem>("/api/v1/schedules/" + encodeURIComponent(body.scheduleId), {
+        method: "PATCH",
+        body: body.patch,
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["schedules"] }),
+  });
+}
+
+export function useDeleteSchedule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (scheduleId: string) =>
+      apiRequest<void>("/api/v1/schedules/" + encodeURIComponent(scheduleId), {
+        method: "DELETE",
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["schedules"] }),
+  });
+}
+
+export function useSessions() {
+  return useQuery({
+    queryKey: ["sessions"],
+    queryFn: () => apiRequest<SessionInfo[]>("/api/v1/sessions"),
+  });
+}
+
+export function useRevokeSession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (sessionId: string) =>
+      apiRequest<void>("/api/v1/sessions/" + encodeURIComponent(sessionId), {
+        method: "DELETE",
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["sessions"] }),
   });
 }

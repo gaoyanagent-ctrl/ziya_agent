@@ -1,38 +1,55 @@
-/* 任务页：创建（模拟任务，W02 契约）+ 列表。 */
+/* 任务页（W12 升级）：创建（幂等键自动携带）+ 列表（状态徽章 + 游标加载更多）。 */
 
-import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
-import { useCreateTask, useTasks } from "../api/hooks";
+import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
+import { apiRequest } from '../api/client';
+import { useCreateTask, useTasks } from '../api/hooks';
+import { PageState } from '../components/PageState';
+import { StatusBadge } from '../components/StatusBadge';
+import type { TaskListItem, TaskListResponse } from '../api/types';
 
 const KIND_LABELS: Record<string, string> = {
-  chat: "对话",
-  research: "调研",
-  knowledge: "知识",
-  build: "构建",
-  learn: "学习",
+  chat: '对话',
+  research: '调研',
+  knowledge: '知识',
+  build: '构建',
+  learn: '学习',
 };
-
-export function statusBadgeClass(status: string): string {
-  if (status === "SUCCEEDED") return "badge terminal-ok";
-  if (status === "FAILED" || status === "CANCELLED") return "badge terminal-bad";
-  if (status === "RUNNING" || status === "QUEUED") return "badge running";
-  return "badge";
-}
 
 export function TasksPage() {
   const tasks = useTasks();
   const createTask = useCreateTask();
-  const [kind, setKind] = useState("research");
-  const [goal, setGoal] = useState("");
-  const [projectId, setProjectId] = useState("");
+  const [kind, setKind] = useState('research');
+  const [goal, setGoal] = useState('');
+  const [projectId, setProjectId] = useState('');
+  const [extraItems, setExtraItems] = useState<TaskListItem[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const items = [...(tasks.data?.items ?? []), ...extraItems];
+  const nextCursor = tasks.data?.next_cursor ?? null;
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
     const body: Record<string, unknown> = { kind, goal };
-    if (projectId) body["project_id"] = projectId;
+    if (projectId) body['project_id'] = projectId;
     createTask.mutate(body as never);
-    setGoal("");
+    setGoal('');
   }
+
+  async function onLoadMore() {
+    if (!nextCursor) return;
+    setLoadingMore(true);
+    try {
+      const page = await apiRequest<TaskListResponse>(
+        '/api/v1/tasks?limit=50&cursor=' + encodeURIComponent(nextCursor),
+      );
+      setExtraItems((list) => [...list, ...page.items]);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  const error = tasks.error instanceof Error ? tasks.error.message : tasks.isError ? '加载失败' : null;
 
   return (
     <div>
@@ -72,27 +89,24 @@ export function TasksPage() {
           </div>
           {createTask.isError ? (
             <p className="error" role="alert">
-              {createTask.error instanceof Error ? createTask.error.message : "创建失败"}
+              {createTask.error instanceof Error ? createTask.error.message : '创建失败'}
             </p>
           ) : null}
           <button type="submit" disabled={createTask.isPending || !goal.trim()}>
             提交任务
           </button>
-          <span className="muted" style={{ marginLeft: 12 }}>
-            提交后由模拟 Worker 驱动（真实执行属 W03）
-          </span>
         </form>
       </div>
 
       <div className="panel">
         <h2>任务列表</h2>
-        {tasks.isLoading ? <p className="muted">加载中…</p> : null}
-        {tasks.isError ? (
-          <p className="error" role="alert">
-            {tasks.error instanceof Error ? tasks.error.message : "加载失败"}
-          </p>
-        ) : null}
-        {tasks.data ? (
+        <PageState
+          loading={tasks.isLoading}
+          error={error}
+          empty={items.length === 0}
+          emptyText="暂无任务"
+          onRetry={() => void tasks.refetch()}
+        >
           <table>
             <thead>
               <tr>
@@ -104,29 +118,27 @@ export function TasksPage() {
               </tr>
             </thead>
             <tbody>
-              {tasks.data.items.map((task) => (
+              {items.map((task) => (
                 <tr key={task.id}>
                   <td>
-                    <span className={statusBadgeClass(task.status)}>{task.status}</span>
+                    <StatusBadge status={task.status} />
                   </td>
                   <td>{KIND_LABELS[task.kind] ?? task.kind}</td>
-                  <td style={{ overflowWrap: "anywhere" }}>{task.goal ?? task.id.slice(0, 8)}</td>
-                  <td className="muted">{task.created_at.slice(0, 19).replace("T", " ")}</td>
+                  <td style={{ overflowWrap: 'anywhere' }}>{task.goal ?? task.id.slice(0, 8)}</td>
+                  <td className="muted">{task.created_at.slice(0, 19).replace('T', ' ')}</td>
                   <td>
-                    <Link to={"/tasks/" + task.id}>详情</Link>
+                    <Link to={'/tasks/' + task.id}>详情</Link>
                   </td>
                 </tr>
               ))}
-              {tasks.data.items.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="muted">
-                    暂无任务
-                  </td>
-                </tr>
-              ) : null}
             </tbody>
           </table>
-        ) : null}
+          {nextCursor ? (
+            <button type="button" className="secondary" disabled={loadingMore} onClick={onLoadMore}>
+              {loadingMore ? '加载中…' : '加载更多'}
+            </button>
+          ) : null}
+        </PageState>
       </div>
     </div>
   );

@@ -1,14 +1,21 @@
-/* 应用骨架：路由 + 顶栏 + 认证守卫（W12 S1 范围）。 */
+/* 应用骨架（W12 完整版）：路由 + 顶栏导航 + 认证守卫 + 离线提示。 */
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { BrowserRouter, NavLink, Navigate, Route, Routes } from "react-router";
-import { AuthProvider, useAuth } from "./auth";
-import { LoginPage } from "./pages/LoginPage";
-import { ProjectDetailPage } from "./pages/ProjectDetailPage";
-import { ProjectsPage } from "./pages/ProjectsPage";
-import { TaskDetailPage } from "./pages/TaskDetailPage";
-import { TasksPage } from "./pages/TasksPage";
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router';
+import { AuthProvider, useAuth } from './auth';
+import { OfflineBanner } from './components/OfflineBanner';
+import { ChatPage } from './pages/ChatPage';
+import { HomePage } from './pages/HomePage';
+import { KnowledgePage } from './pages/KnowledgePage';
+import { LearnPage, ModelsPage, SkillsPage } from './pages/PlaceholderPages';
+import { LoginPage } from './pages/LoginPage';
+import { ProjectDetailPage } from './pages/ProjectDetailPage';
+import { ProjectsPage } from './pages/ProjectsPage';
+import { SchedulesPage } from './pages/SchedulesPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { TaskDetailPage } from './pages/TaskDetailPage';
+import { TasksPage } from './pages/TasksPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -24,6 +31,19 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+const NAV_ITEMS: Array<{ to: string; label: string; end?: boolean }> = [
+  { to: '/', label: '首页', end: true },
+  { to: '/tasks', label: '任务' },
+  { to: '/projects', label: '项目' },
+  { to: '/chat', label: '对话' },
+  { to: '/knowledge', label: '知识' },
+  { to: '/schedules', label: '计划' },
+  { to: '/learn', label: '学习' },
+  { to: '/skills', label: '技能' },
+  { to: '/models', label: '模型' },
+  { to: '/settings', label: '设置' },
+];
+
 function Layout({ children }: { children: ReactNode }) {
   const { loggedIn, logout } = useAuth();
   return (
@@ -32,14 +52,15 @@ function Layout({ children }: { children: ReactNode }) {
         <span className="brand">Atlas · ziya</span>
         {loggedIn ? (
           <>
-            <NavLink to="/" end>
-              任务
-            </NavLink>
-            <NavLink to="/projects">项目</NavLink>
+            {NAV_ITEMS.map((item) => (
+              <NavLink key={item.to} to={item.to} end={item.end}>
+                {item.label}
+              </NavLink>
+            ))}
             <button
               type="button"
               className="secondary"
-              style={{ minHeight: 32, padding: "4px 10px" }}
+              style={{ minHeight: 32, padding: '4px 10px' }}
               onClick={() => void logout()}
             >
               注销
@@ -47,6 +68,7 @@ function Layout({ children }: { children: ReactNode }) {
           </>
         ) : null}
       </nav>
+      <OfflineBanner />
       {children}
     </div>
   );
@@ -60,38 +82,21 @@ export function App() {
           <Layout>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
-              <Route
-                path="/"
-                element={
-                  <RequireAuth>
-                    <TasksPage />
-                  </RequireAuth>
-                }
-              />
-              <Route
-                path="/tasks/:taskId"
-                element={
-                  <RequireAuth>
-                    <TaskDetailPage />
-                  </RequireAuth>
-                }
-              />
-              <Route
-                path="/projects"
-                element={
-                  <RequireAuth>
-                    <ProjectsPage />
-                  </RequireAuth>
-                }
-              />
+              <Route path="/" element={<RequireAuth><HomePage /></RequireAuth>} />
+              <Route path="/tasks" element={<RequireAuth><TasksPage /></RequireAuth>} />
+              <Route path="/tasks/:taskId" element={<RequireAuth><TaskDetailPage /></RequireAuth>} />
+              <Route path="/projects" element={<RequireAuth><ProjectsPage /></RequireAuth>} />
               <Route
                 path="/projects/:projectId"
-                element={
-                  <RequireAuth>
-                    <ProjectDetailPage />
-                  </RequireAuth>
-                }
+                element={<RequireAuth><ProjectDetailPage /></RequireAuth>}
               />
+              <Route path="/chat" element={<RequireAuth><ChatPage /></RequireAuth>} />
+              <Route path="/knowledge" element={<RequireAuth><KnowledgePage /></RequireAuth>} />
+              <Route path="/schedules" element={<RequireAuth><SchedulesPage /></RequireAuth>} />
+              <Route path="/learn" element={<RequireAuth><LearnPage /></RequireAuth>} />
+              <Route path="/skills" element={<RequireAuth><SkillsPage /></RequireAuth>} />
+              <Route path="/models" element={<RequireAuth><ModelsPage /></RequireAuth>} />
+              <Route path="/settings" element={<RequireAuth><SettingsPage /></RequireAuth>} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Layout>

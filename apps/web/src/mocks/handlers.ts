@@ -84,11 +84,120 @@ export const operationFixture = {
   confirmed_at: "2026-12-28T00:00:00+00:00",
 };
 
+export const secondSessionFixture = {
+  id: "99999999-9999-4999-8999-999999999999",
+  device: "phone",
+  current: false,
+  created_at: "2026-12-27T00:00:00+00:00",
+  expires_at: "2027-01-03T00:00:00+00:00",
+  last_seen_at: "2026-12-27T12:00:00+00:00",
+};
+
+export const healthFixture = {
+  status: "ok",
+  version: "0.1.0",
+  tz: "Asia/Shanghai",
+  integrations: { spark: true, kb: true, executor: false },
+};
+
+export const notificationFixture = {
+  notification_id: "88888888-8888-4888-8888-888888888888",
+  kind: "daily_summary",
+  title: "今日概览",
+  body: "昨日完成 2 个任务，1 个待审批。",
+  channel: "inbox",
+  status: "SENT",
+  attempt: 1,
+  read_at: null as string | null,
+  created_at: "2026-12-28T01:00:00+00:00",
+};
+
+export const memoryFixture = {
+  memory_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  project_id: "33333333-3333-4333-8333-333333333333",
+  state: "proposed",
+  content: "用户偏好：周报用中文撰写。",
+  source_ref: "kb://personal/doc-1/v1/b2",
+  confidence_basis: "explicit",
+  supersedes_id: null,
+  expires_at: null,
+  version: 1,
+  created_at: "2026-12-28T00:00:00+00:00",
+  updated_at: "2026-12-28T00:00:00+00:00",
+};
+
+export const scheduleFixture = {
+  schedule_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  project_id: "33333333-3333-4333-8333-333333333333",
+  name: "每日晨报",
+  cron_expr: "0 8 * * *",
+  timezone: "Asia/Shanghai",
+  next_at: "2026-12-29T00:00:00+00:00",
+  enabled: true,
+  catchup_policy: "catchup_latest",
+  workflow_template: { kind: "research", goal: "整理晨报" },
+  next_occurrences: [
+    { at_utc: "2026-12-29T00:00:00+00:00", local_time: "2026-12-29 08:00" },
+    { at_utc: "2026-12-30T00:00:00+00:00", local_time: "2026-12-30 08:00" },
+    { at_utc: "2026-12-31T00:00:00+00:00", local_time: "2026-12-31 08:00" },
+  ],
+  created_at: "2026-12-27T00:00:00+00:00",
+  updated_at: "2026-12-27T00:00:00+00:00",
+};
+
+export const knowledgeSearchFixture = {
+  query: "frp",
+  project_id: "33333333-3333-4333-8333-333333333333",
+  items: [
+    {
+      doc_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      rev: 1,
+      block: 2,
+      title: "frp 部署笔记",
+      excerpt: "frp 0.68 支持新版认证配置…",
+      citation: "kb://personal/cccccccc-cccc-4ccc-8ccc-cccccccccccc/v1/b2",
+      processing_allowed: true,
+    },
+  ],
+  restricted: [
+    {
+      doc_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      rev: 1,
+      block: 1,
+      title: "机密合同（受限）",
+      excerpt: "",
+      citation: "kb://personal/dddddddd-dddd-4ddd-8ddd-dddddddddddd/v1/b1",
+      processing_allowed: false,
+    },
+  ],
+  memories: [memoryFixture],
+  model_context_preview: "[kb://personal/cccc…/v1/b2] frp 0.68 支持新版认证配置…",
+};
+
+export const noteDraftFixture = {
+  draft_id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+  source: "manual",
+  title: "演示笔记",
+  body: "这是一条演示笔记。",
+  tags: ["demo"],
+  written: false,
+};
+
+export const noteReceiptFixture = {
+  doc_id: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+  rev: 1,
+  rag: false,
+  inbox: true,
+};
+
+const notificationState: { current: typeof notificationFixture } = {
+  current: { ...notificationFixture },
+};
+
 export const handlers = [
   http.post("/api/v1/sessions", async () => {
     return HttpResponse.json({ session: sessionFixture, csrf_token: CSRF });
   }),
-  http.get("/api/v1/sessions", () => HttpResponse.json([sessionFixture])),
   http.delete("/api/v1/sessions/:sessionId", () => new HttpResponse(null, { status: 204 })),
 
   http.get("/api/v1/tasks", () =>
@@ -211,4 +320,56 @@ export const handlers = [
       },
     }),
   ),
+  http.get("/api/v1/health", () => HttpResponse.json(healthFixture)),
+
+  http.get("/api/v1/sessions", () =>
+    HttpResponse.json([sessionFixture, secondSessionFixture]),
+  ),
+
+  http.get("/api/v1/notifications", () =>
+    HttpResponse.json({ items: [notificationState.current] }),
+  ),
+  http.post("/api/v1/notifications/:notificationId/read", () => {
+    notificationState.current = {
+      ...notificationState.current,
+      read_at: "2026-12-28T02:00:00+00:00",
+    };
+    return HttpResponse.json(notificationState.current);
+  }),
+
+  http.post("/api/v1/knowledge/search", () => HttpResponse.json(knowledgeSearchFixture)),
+  http.post("/api/v1/knowledge/notes", () => HttpResponse.json(noteDraftFixture, { status: 201 })),
+  http.post("/api/v1/knowledge/notes/confirm", async ({ request }) => {
+    if (!request.headers.get("Idempotency-Key")) {
+      return HttpResponse.json(
+        {
+          code: "IDEMPOTENCY_KEY_REQUIRED",
+          message: "确认入库必须携带 Idempotency-Key 头",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 400 },
+      );
+    }
+    return HttpResponse.json(noteReceiptFixture, { status: 201 });
+  }),
+
+  http.get("/api/v1/memories", () =>
+    HttpResponse.json({ items: [memoryFixture], next_cursor: null }),
+  ),
+
+  http.get("/api/v1/schedules", () => HttpResponse.json({ items: [scheduleFixture] })),
+  http.post("/api/v1/schedules", async ({ request }) => {
+    const body = (await request.json()) as Record<string, unknown>;
+    return HttpResponse.json(
+      { ...scheduleFixture, schedule_id: "12121212-1212-4121-8121-121212121212", name: String(body["name"] ?? scheduleFixture.name) },
+      { status: 201 },
+    );
+  }),
+  http.patch("/api/v1/schedules/:scheduleId", async ({ request }) => {
+    const body = (await request.json()) as Record<string, unknown>;
+    return HttpResponse.json({ ...scheduleFixture, ...body });
+  }),
+  http.delete("/api/v1/schedules/:scheduleId", () => new HttpResponse(null, { status: 204 })),
 ];
