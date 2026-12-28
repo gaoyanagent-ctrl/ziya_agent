@@ -1,0 +1,17 @@
+{
+  "services": [
+    {
+      "id": "kb-mcp",
+      "transport": "streamable-http",
+      "endpoint": "https://knowledge.naturedao.tech/mcp",
+      "allowed": true,
+      "baseline_tools": [
+        "kb_search",
+        "kb_get_document",
+        "kb_get_block",
+        "kb_list_documents"
+      ],
+      "notes": "拾页知识库（environment.md §3.2：读真实通过）；W07 以假服务提供审核门行为，真实 MCP 连接随 W06 专用令牌验证；kb:ask/kb:fetch 默认不启用（产生费用与外发）"
+    }
+  ]
+}

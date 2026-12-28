@@ -1,0 +1,28 @@
+# W07 回归证据（2026-12-28T09:40:01Z）
+# 分支：feat/W07-tools-skills @ ec90615
+
+## secret-scan
+密钥扫描通过（bash scripts/ci-secret-scan.sh）
+
+## lint
+All checks passed!
+154 files already formatted
+
+## typecheck
+Success: no issues found in 80 source files
+
+## test-unit
+336 passed, 1 skipped, 76 deselected in 1.01s
+
+## test-migration
+3 passed in 2.53s
+
+## test-integration
+75 passed, 1 skipped, 337 deselected in 42.97s
+
+## contract-check
+OpenAPI 快照检查通过
+
+## web
+ Test Files  5 passed (5)
+      Tests  13 passed (13)

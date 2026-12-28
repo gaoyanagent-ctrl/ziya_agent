@@ -45,6 +45,64 @@ class UserRow(Base):
     )
 
 
+class SkillVersionRow(Base):
+    """技能版本（W07 / M07）：slug + version 唯一复合主键。
+
+    记录内容摘要、Git 提交、审核与启用状态；新任务仅加载已审核且启用的
+    当前版本，运行中任务按固定版本解析（见 skill_pins）。ADR-0008 第 6、7 条。
+    """
+
+    __tablename__ = "skills"
+    __table_args__ = (
+        Index(
+            "ix_skills_reviewed_slug",
+            "slug",
+            postgresql_where=text("reviewed AND enabled"),
+        ),
+        {"schema": SCHEMA},
+    )
+
+    slug: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    content_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    git_commit: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    allowed_tools: Mapped[list] = mapped_column(JSONB, nullable=False)
+    input_schema: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    output_schema: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    checks: Mapped[list] = mapped_column(JSONB, nullable=False)
+    limits: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class SkillPinRow(Base):
+    """任务技能版本固定（W07）：task_id 主键，运行中任务一律使用固定摘要。
+
+    task_id 不设外键（预演/校验路径可能早于任务行持久化；任务删除后固定
+    记录仍需保留用于审计对账）。ADR-0008 第 6 条。
+    """
+
+    __tablename__ = "skill_pins"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    task_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[str] = mapped_column(Text, nullable=False)
+    digest: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class SessionRow(Base):
     __tablename__ = "sessions"
     __table_args__ = (

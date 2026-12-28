@@ -1,0 +1,17 @@
+{
+  "version": "1.0.0",
+  "allowed_tools": ["sample.text_stats", "sample.echo"],
+  "input_schema": {
+    "type": "object",
+    "properties": {"text": {"type": "string"}},
+    "required": ["text"],
+    "additionalProperties": false
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {"notes": {"type": "string"}},
+    "required": ["notes"]
+  },
+  "checks": ["输出仅含只读工具结果", "无外部发送行为"],
+  "limits": {}
+}
