@@ -745,3 +745,62 @@ class LessonRow(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class ModelProviderRow(Base):
+    """模型供应商配置（W16 迁移 0011；密钥只存文件路径，绝不存密钥内容）。"""
+
+    __tablename__ = "model_providers"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "provider_id", name="uq_model_providers_owner_id"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider_id: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False, default="cloud")
+    base_url: Mapped[str] = mapped_column(Text, nullable=False)
+    models: Mapped[list] = mapped_column(JSONB, nullable=False)
+    api_key_file: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    quality_score: Mapped[float] = mapped_column(nullable=False, default=0.0)
+    available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    price: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ModelRouteRow(Base):
+    """用途 → 供应商路由偏好（W16 迁移 0011；偏好语义，不绕过隐私过滤）。"""
+
+    __tablename__ = "model_routes"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "purpose", name="uq_model_routes_owner_purpose"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    provider_id: Mapped[str] = mapped_column(Text, nullable=False)
+    model_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
