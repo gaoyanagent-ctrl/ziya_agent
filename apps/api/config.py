@@ -23,7 +23,11 @@ class Settings(BaseSettings):
     rate_limit_max_failures: int = 5
     rate_limit_window_seconds: int = 15 * 60
 
-    # 后续工单集成占位（脱敏展示用，W04/W06/W09 消费）
+    # W04 模型网关（受信配置；密钥只以文件路径出现，配置中无明文）
+    model_providers_config: str = "deploy/model-providers.json"
+    model_routing_log_path: str = "var/model-routing-log.jsonl"
+
+    # 后续工单集成占位（脱敏展示用，W06/W09 消费；Spark 地址/模型改由注册表配置）
     spark_base_url: str = ""
     spark_model: str = ""
     kb_endpoint: str = ""
