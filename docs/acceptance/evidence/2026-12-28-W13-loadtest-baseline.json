@@ -1,0 +1,10 @@
+{
+  "login_ms": 79.9,
+  "total": 300,
+  "errors": 0,
+  "elapsed_seconds": 0.56,
+  "p50_ms": 7.9,
+  "p95_ms": 9.9,
+  "p99_ms": 53.4,
+  "q02_gate_p95_le_500ms": true
+}
