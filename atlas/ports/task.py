@@ -109,6 +109,10 @@ class TaskRepository(Protocol):
 
     async def list_queued(self, limit: int) -> list[TaskRecord]: ...
 
+    async def list_by_statuses(self, statuses: list[TaskStatus], limit: int) -> list[TaskRecord]:
+        """W11 通知同步用：按状态集合扫描任务（不限 owner），供任务事件 → 站内消息。"""
+        ...
+
     async def count_for_project(self, project_id: str) -> int: ...
 
     async def lock_by_id(self, task_id: str) -> TaskRecord | None:
