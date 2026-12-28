@@ -90,3 +90,65 @@ export interface ExportManifest {
   artifacts: Array<Record<string, unknown>>;
   hash_verified: boolean;
 }
+
+/* ---- W05 策略与审批（M05 操作账本）---- */
+
+export interface ApprovalSummary {
+  step_id: string;
+  tool: string;
+  tool_version: string;
+  effect: string;
+  risk: string;
+  data_level: string;
+  target: string;
+  params: Record<string, unknown>;
+  content_checksum: string;
+  policy_version: string;
+  reasons: string[];
+  reauth_required: boolean;
+  intent_version: string;
+}
+
+export interface ApprovalItem {
+  id: string;
+  task_id: string;
+  op_key: string;
+  digest: string;
+  risk: string;
+  data_level: string;
+  status: string;
+  summary: ApprovalSummary;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+}
+
+export interface ApprovalListResponse {
+  items: ApprovalItem[];
+}
+
+export interface OperationItem {
+  id: string;
+  task_id: string;
+  op_key: string;
+  approval_id: string;
+  tool: string;
+  tool_version: string;
+  logical_step: string;
+  intent_version: string;
+  state: string;
+  idempotency_key: string;
+  has_receipt: boolean;
+  dispatched_at: string | null;
+  confirmed_at: string | null;
+}
+
+export interface OperationListResponse {
+  items: OperationItem[];
+}
+
+export interface DecisionResponse {
+  approval: ApprovalItem;
+}

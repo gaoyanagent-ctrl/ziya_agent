@@ -1,8 +1,9 @@
-/* 任务详情：快照 + 命令（If-Match 版本）+ SSE 事件流。 */
+/* 任务详情：快照 + 命令（If-Match 版本）+ 审批面板（W05）+ SSE 事件流。 */
 
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { useTask, useTaskCommand, useTaskEvents } from "../api/hooks";
+import { ApprovalPanel } from "./ApprovalPanel";
 import { statusBadgeClass } from "./TasksPage";
 
 const ACTION_LABELS: Record<string, string> = {
@@ -106,6 +107,8 @@ export function TaskDetailPage() {
           {events.length === 0 ? <li className="muted">暂无事件</li> : null}
         </ul>
       </div>
+
+      <ApprovalPanel taskId={taskId} />
     </div>
   );
 }

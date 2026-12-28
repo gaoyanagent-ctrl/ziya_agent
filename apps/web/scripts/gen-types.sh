@@ -3,7 +3,7 @@
 # openapi-typescript 7 与 TypeScript 7 的 JS API 不兼容（ts.factory 缺失），
 # 故在隔离临时目录用 typescript@5 执行生成；应用内仍使用 TypeScript 7。
 set -euo pipefail
-REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
 OATS="$(mktemp -d)"
 trap 'rm -rf "$OATS"' EXIT
 cd "$OATS"

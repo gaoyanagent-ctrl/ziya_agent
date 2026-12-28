@@ -12,10 +12,12 @@ from apps.api.config import Settings
 from apps.api.errors import ApiError
 from apps.api.security import csrf_token_matches, is_same_origin, read_session_token
 from atlas.adapters.repositories import (
+    SqlApprovalRepository,
     SqlArtifactRepository,
     SqlAuditSink,
     SqlIdempotencyRepository,
     SqlLoginAttemptRepository,
+    SqlOperationRepository,
     SqlProjectRepository,
     SqlRunRepository,
     SqlSessionRepository,
@@ -23,6 +25,7 @@ from atlas.adapters.repositories import (
     SqlTaskRepository,
     SqlUserRepository,
 )
+from atlas.application.approval import ApprovalService
 from atlas.application.artifact import ArtifactService
 from atlas.application.auth import AuthError, AuthService
 from atlas.application.project import ProjectService
@@ -37,6 +40,7 @@ class RequestScope:
     db: DbSession
     auth: AuthService
     tasks: TaskService
+    approvals: ApprovalService
     artifacts: ArtifactService
     projects: ProjectService
     trace_id: str
@@ -74,6 +78,18 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             clock=state.clock,
             db=db,
         )
+        approval_service = ApprovalService(
+            tasks=SqlTaskRepository(db),
+            approvals=SqlApprovalRepository(db),
+            operations=SqlOperationRepository(db),
+            task_service=task_service,
+            audit=SqlAuditSink(db),
+            clock=state.clock,
+            db=db,
+            password_verifier=lambda user_id, password: auth.verify_password(
+                user_id=user_id, password=password
+            ),
+        )
         artifact_service = ArtifactService(
             artifacts=SqlArtifactRepository(db),
             projects=SqlProjectRepository(db),
@@ -95,6 +111,7 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             db=db,
             auth=auth,
             tasks=task_service,
+            approvals=approval_service,
             artifacts=artifact_service,
             projects=project_service,
             trace_id=getattr(request.state, "trace_id", ""),

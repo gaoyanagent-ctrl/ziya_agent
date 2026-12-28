@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM 模型（W01 身份与设备；W02 任务与事件；W10 项目与成果）。
+"""SQLAlchemy ORM 模型（W01 身份与设备；W02 任务与事件；W10 项目与成果；W05 审批与操作账本）。
 
 表结构与 migrations/versions/ 下迁移对应；业务表位于 app schema。
 """
@@ -17,6 +17,7 @@ from sqlalchemy import (
     Integer,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -311,4 +312,105 @@ class SourceRow(Base):
     excerpt_ref: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ApprovalRow(Base):
+    """审批记录（W05 / M05）：动作摘要绑定字段快照 + 状态机。
+
+    部分唯一索引保证同一 (task_id, op_key) 至多一条活跃审批（PENDING/APPROVED），
+    数据库层面支撑「同一意图最多一次有效批准与执行」。
+    """
+
+    __tablename__ = "approvals"
+    __table_args__ = (
+        Index(
+            "uq_approvals_active",
+            "task_id",
+            "op_key",
+            unique=True,
+            postgresql_where=text("status IN ('PENDING', 'APPROVED')"),
+        ),
+        Index("ix_approvals_task_created", "task_id", "created_at"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    op_key: Mapped[str] = mapped_column(Text, nullable=False)
+    digest: Mapped[str] = mapped_column(Text, nullable=False)  # 动作摘要 SHA-256
+    risk: Mapped[str] = mapped_column(Text, nullable=False)
+    data_level: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="PENDING")
+    summary: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+
+class OperationRow(Base):
+    """操作账本（W05 / M05）：op_key 全局唯一，保证同一意图至多一次 PREPARED。
+
+    状态机 PREPARED → DISPATCHED → CONFIRMED/NOT_SENT/UNKNOWN；
+    审计仅保存摘要与受控证据引用（external_receipt 为可信回执摘要）。
+    """
+
+    __tablename__ = "operations"
+    __table_args__ = (
+        Index("uq_operations_op_key", "op_key", unique=True),
+        Index("ix_operations_task_created", "task_id", "created_at"),
+        {"schema": SCHEMA},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    op_key: Mapped[str] = mapped_column(Text, nullable=False)
+    approval_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA}.approvals.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    tool: Mapped[str] = mapped_column(Text, nullable=False)
+    tool_version: Mapped[str] = mapped_column(Text, nullable=False)
+    logical_step: Mapped[str] = mapped_column(Text, nullable=False)
+    intent_version: Mapped[str] = mapped_column(Text, nullable=False, default="1")
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="PREPARED")
+    idempotency_key: Mapped[str] = mapped_column(Text, nullable=False)
+    request_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    external_receipt: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )

@@ -23,6 +23,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from apps.api.config import Settings
 from apps.api.errors import ApiError
+from apps.api.routers import approvals as approvals_router
 from apps.api.routers import artifacts as artifacts_router
 from apps.api.routers import health, sessions, tasks
 from apps.api.routers import projects as projects_router
@@ -155,6 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(sessions.router)
     app.include_router(tasks.router)
+    app.include_router(approvals_router.router)
     app.include_router(artifacts_router.router)
     app.include_router(projects_router.router)
     app.include_router(health.probe_router)

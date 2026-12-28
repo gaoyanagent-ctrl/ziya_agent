@@ -72,6 +72,7 @@ def truncate_tables(engine: Engine) -> Iterator[None]:
             text(
                 "TRUNCATE app.sessions, app.users, app.auth_attempts, app.audit, "
                 "app.projects, app.tasks, app.runs, app.task_events, app.idempotency_keys, "
+                "app.approvals, app.operations, "
                 "app.artifacts, app.sources CASCADE"
             )
         )

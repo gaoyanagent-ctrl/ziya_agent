@@ -4,10 +4,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { apiRequest, uploadFile } from "./client";
 import type {
+  ApprovalListResponse,
   ArtifactListResponse,
   CommandRequest,
   CreateTaskRequest,
+  DecisionResponse,
   ExportManifest,
+  OperationListResponse,
   ProjectListResponse,
   ProjectSummary,
   TaskEvent,
@@ -155,4 +158,55 @@ export function useTaskEvents(taskId: string | undefined): {
   }, [taskId]);
 
   return { events, connected, closed };
+}
+
+/* ---- W05 策略与审批 ---- */
+
+export function useApprovals(taskId: string) {
+  return useQuery({
+    queryKey: ["approvals", taskId],
+    queryFn: () =>
+      apiRequest<ApprovalListResponse>(
+        "/api/v1/tasks/" + encodeURIComponent(taskId) + "/approvals",
+      ),
+  });
+}
+
+export function useOperations(taskId: string) {
+  return useQuery({
+    queryKey: ["operations", taskId],
+    queryFn: () =>
+      apiRequest<OperationListResponse>(
+        "/api/v1/tasks/" + encodeURIComponent(taskId) + "/operations",
+      ),
+  });
+}
+
+export function useDecideApproval(taskId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      approvalId: string;
+      decision: "approve" | "reject";
+      reauthPassword?: string;
+    }) =>
+      apiRequest<DecisionResponse>(
+        "/api/v1/tasks/" +
+          encodeURIComponent(taskId) +
+          "/approvals/" +
+          encodeURIComponent(body.approvalId) +
+          "/decision",
+        {
+          method: "POST",
+          body: {
+            decision: body.decision,
+            reauth_password: body.reauthPassword ?? null,
+          },
+        },
+      ),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["approvals", taskId] });
+      queryClient.invalidateQueries({ queryKey: ["task", taskId] });
+    },
+  });
 }
