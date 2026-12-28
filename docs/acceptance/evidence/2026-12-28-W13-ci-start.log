@@ -1,0 +1,25 @@
+# W13 CI 起步阶段证据（2026-12-28T03:59:27Z）
+
+## make test-migration（空库迁移与升级测试）
+等待 PostgreSQL 就绪...
+uv run pytest tests/integration/test_migrations.py -q
+...                                                                      [100%]
+3 passed in 2.13s
+
+## make ci（完整本地序列，含 web 门禁）
+密钥扫描通过
+All checks passed!
+157 passed, 40 deselected, 1 warning in 0.67s
+3 passed in 1.89s
+40 passed, 157 deselected, 1 warning in 18.99s
+OpenAPI 快照检查通过
+ Test Files  4 passed (4)
+      Tests  9 passed (9)
+✓ built in 149ms
+CI 本地序列通过（真实浏览器 E2E/评测/冒烟/备份门禁待对应阶段落地）
+
+## 工作流文件
+total 12
+drwxrwxr-x 2 gaoyan gaoyan 4096 Dec 28 03:58 .
+drwxrwxr-x 3 gaoyan gaoyan 4096 Dec 28 03:58 ..
+-rw-rw-r-- 1 gaoyan gaoyan 1520 Dec 28 03:58 ci.yml

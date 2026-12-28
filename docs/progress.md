@@ -1,7 +1,7 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** S1 进行中 → W01、W02、W10 已完成（2026-12-27/28），W12 交互客户端骨架已完成（2026-12-28），下一步 W13 CI 起步。
+**当前阶段** S1 进行中 → W01、W02、W10、W12 骨架、W13 CI 起步已完成（2026-12-27/28），下一步进入 S2：W05 策略与审批（先冻结策略端口）。
 
 ## 阶段状态
 
@@ -23,7 +23,7 @@
 | W02 | 任务与事件 | W01 | ✅ 完成 | 验收记录 docs/acceptance/W02-AT02.md；提交 5eff80a；契约快照 docs/contracts/openapi.json |
 | W10 | 项目与成果 | W01 | ✅ 完成 | 验收记录 docs/acceptance/W10-AT10.md；ADR-0003；契约快照已更新 |
 | W12 | 交互客户端 | W02 契约 | 🔄 骨架完成 | 验收记录 docs/acceptance/W12-AT12-skeleton.md；ADR-0004；完整实现待 S4 |
-| W13 | 运维与评测 | W01 起步 | 待开始 | CI 本地序列已建立并含 contract-check（W02 落地）；W13 全量未开始 |
+| W13 | 运维与评测 | W01 起步 | 🔄 CI 起步完成 | 验收记录 docs/acceptance/W13-ci-start.md；.github/workflows/ci.yml 已入库；全量与 AT13 随 S5 汇总阶段 |
 | W05 | 策略与审批 | W02 | 待开始 | 先冻结策略端口（W04/W07 前置） |
 | W03 | 持久化执行 | W02 | 待开始 | |
 | W04 | 模型网关 | W01、W05 端口 | 待开始 | Spark 已探测通过，见 environment.md |
@@ -126,7 +126,28 @@ ADR-0004、验收记录 W12-AT12-skeleton.md、dev-services.sh 启动行损坏�
    dev-services.sh 启动行残留损坏字符（历史 heredoc 事故，本分支修复）；
    vitest 中使用 useParams 的页面组件必须包在匹配路径的 Routes 内渲染，否则参数为空。
 
+## W13 CI 起步阶段报告（2026-12-28）
+
+**交付物**：make ci 序列重排（密钥扫描前置，新增 test-migration 与 web-* 门禁，web 目标带
+node_modules 守卫）、空库迁移与升级测试 3 项（tests/integration/test_migrations.py，
+隔离空库从零 upgrade head + 幂等 + 删库重建）、GitHub Actions 工作流（.github/workflows/ci.yml，
+锁文件复现 → make ci）、验收记录 W13-ci-start.md、证据日志。
+
+**结论**：
+1. Atlas-03 §7 的 PR 检查顺序已固化：锁文件复现 → 静态检查与密钥扫描 → 单元测试 →
+   空库迁移和升级测试 → 契约检查 → 模拟端到端（MSW 组件级）→ 集成测试全量；本地全绿
+   （单元 157 / 迁移 3 / 集成 40 / web 9 项）。
+2. 未落地门禁（test-e2e/eval-offline/smoke-staging/backup-verify）如实保持退出非零，
+   不纳入 ci 序列，避免「假绿」。
+3. 诚实标记：GitHub Actions 首次运行结果待推送后确认；uv.lock 含清华镜像 URL（issue #12），
+   runner 可达性待实测；AT13 完整操作（恢复演练、模型故障 trace）随 S5。
+4. 踩坑记录：ruff 要求超集比较写法（app_tables >= EXPECTED_TABLES）；密钥扫描模式会命中
+   裸 postgres://user:pass@ URL，工作流因此不硬编码数据库 URL（复用 compose 默认）。
+
 ## 更新日志
+
+- 2026-12-28：W13 CI 起步完成（make ci 重排 + 空库迁移测试 3 项 + GitHub Actions ci.yml），
+  feat/W13-ci-start 合并回 main；S1 阶段收官，下一步 S2/W05 策略与审批。
 
 - 2026-12-28：W12 骨架完成（M12 交互客户端骨架，AT12 骨架子集验收通过），feat/W12-web-skeleton 合并回 main；
   前端由同一 uvicorn 在 https://ziya.naturedao.tech/ 提供（同源会话/CSRF），登录后即可操作任务/项目/成果。

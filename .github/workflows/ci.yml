@@ -1,0 +1,45 @@
+name: CI
+
+# 序列遵循 Atlas-03 §7：锁文件复现 → 静态检查与密钥扫描 → 单元测试 →
+# 空库迁移和升级测试 → 契约检查 → 模拟端到端（MSW 组件测试）→ 集成测试全量。
+# 真实浏览器 E2E（test-e2e）、评测（eval-offline）、预发冒烟（smoke-staging）、
+# 备份校验（backup-verify）门禁未落地前不纳入；见 Makefile 对应目标。
+# 集成测试的 PostgreSQL 由 deploy/docker-compose.yml 在 runner 内启动（与本地一致），
+# CI 默认不访问任何私人服务。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 uv（后端工具链）
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: 安装 Node（前端工具链）
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: 锁文件复现（后端 uv.lock）
+        run: uv sync --frozen
+
+      - name: 锁文件复现（前端 package-lock.json）
+        run: npm ci
+        working-directory: apps/web
+
+      - name: CI 本地序列（make ci）
+        run: make ci
+
+      # 依赖源说明：uv.lock 含清华 PyPI 镜像 URL（issue #12），runner 从镜像拉包；
+      # 如镜像在 runner 网络不可达，需在 W13 汇总阶段评估双源策略。
