@@ -36,6 +36,7 @@ class SimulatedBackend:
     default_text: str = "模拟回复：收到。"
     faults: list[FaultSpec] = field(default_factory=list)
     tool_arguments: str = "{}"
+    tool_call_reply: bool = True  # False 时即便请求带 tools 也返回文本（测文本动作提案路径）
     requests: list[httpx.Request] = field(default_factory=list)  # 到达本模拟器的全部请求
     call_count: int = 0
 
@@ -78,6 +79,8 @@ class SimulatedBackend:
             )
         if self._next_fault("timeout"):
             raise httpx.ReadTimeout("模拟超时", request=request)
+        if self._next_fault("auth_error"):
+            return httpx.Response(401, json={"error": {"message": "模拟鉴权失败"}})
 
         if payload.get("stream"):
             return self._stream_response(payload)
@@ -87,7 +90,7 @@ class SimulatedBackend:
 
         tools = payload.get("tools") or []
         message: dict[str, Any] = {}
-        if tools:
+        if tools and self.tool_call_reply:
             first = tools[0] if isinstance(tools[0], dict) else {}
             function = first.get("function") or {}
             message["tool_calls"] = [
@@ -110,7 +113,11 @@ class SimulatedBackend:
             "id": "chatcmpl-sim",
             "model": payload.get("model", "sim-model"),
             "choices": [
-                {"index": 0, "message": message, "finish_reason": "tool_calls" if tools else "stop"}
+                {
+                    "index": 0,
+                    "message": message,
+                    "finish_reason": "tool_calls" if message.get("tool_calls") else "stop",
+                }
             ],
         }
         if not missing_usage:

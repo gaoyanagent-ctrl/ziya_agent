@@ -106,6 +106,7 @@ class ModelGateway:
         latency_ms: int | None,
         usage: Usage | None,
         degrade_reason: str | None,
+        egress_target: str | None,
     ) -> None:
         record = RoutingLogRecord(
             request_id=request.request_id,
@@ -119,7 +120,8 @@ class ModelGateway:
             rejections=tuple((r.provider_id, r.reason) for r in rejections),
             chosen_provider=chosen_provider,
             chosen_model=chosen_model,
-            egress_target=self._specs[chosen_provider].domain if chosen_provider else None,
+            # egress_target 语义：实际发生（或尝试）出站的域名；策略拦截等未出站场景为 None
+            egress_target=egress_target,
             policy_decision=policy_decision,
             policy_reasons=policy_reasons,
             outcome=outcome,
@@ -346,6 +348,7 @@ class ModelGateway:
                 latency_ms=None,
                 usage=None,
                 degrade_reason=None,
+                egress_target=None,
             )
             raise GatewayError(
                 GatewayErrorCode.SECRET_FORBIDDEN, "secret 数据禁止进入模型提示词", retryable=False
@@ -370,6 +373,7 @@ class ModelGateway:
                 latency_ms=None,
                 usage=None,
                 degrade_reason=None,
+                egress_target=None,
             )
             reasons = ", ".join(f"{r.provider_id}:{r.reason}" for r in rejections)
             raise GatewayError(
@@ -397,6 +401,7 @@ class ModelGateway:
                 latency_ms=None,
                 usage=None,
                 degrade_reason=None,
+                egress_target=None,
             )
             raise GatewayError(
                 GatewayErrorCode.TOKEN_BUDGET_EXCEEDED,
@@ -410,6 +415,7 @@ class ModelGateway:
         mode_private = request.mode.value == "private"
         degrade_reason: str | None = None
         last_error: GatewayError | None = None
+        attempted_domain: str | None = None
         for position, spec in enumerate(ordered):
             model_id = request.strict_model or (spec.models[0] if spec.models else "")
             if not model_id or model_id not in spec.models:
@@ -438,6 +444,7 @@ class ModelGateway:
                     latency_ms=None,
                     usage=None,
                     degrade_reason=degrade_reason,
+                    egress_target=None,
                 )
                 raise GatewayError(
                     GatewayErrorCode.POLICY_DENIED,
@@ -460,6 +467,7 @@ class ModelGateway:
                     latency_ms=None,
                     usage=None,
                     degrade_reason=degrade_reason,
+                    egress_target=None,
                 )
                 raise GatewayError(
                     GatewayErrorCode.APPROVAL_REQUIRED,
@@ -468,6 +476,7 @@ class ModelGateway:
                     retryable=False,
                 )
 
+            attempted_domain = spec.domain
             try:
                 generation, _ = await self._call_with_retry(
                     spec=spec,
@@ -507,6 +516,7 @@ class ModelGateway:
                 latency_ms=latency_ms,
                 usage=usage,
                 degrade_reason=degrade_reason,
+                egress_target=spec.domain,
             )
             return ModelResult(
                 request_id=request.request_id,
@@ -539,6 +549,7 @@ class ModelGateway:
             latency_ms=latency_ms,
             usage=None,
             degrade_reason=degrade_reason,
+            egress_target=attempted_domain,
         )
         raise error
 
@@ -628,6 +639,22 @@ class ModelGateway:
                 if outcome.decision is PolicyDecision.DENY
                 else GatewayErrorCode.APPROVAL_REQUIRED
             )
+            await self._record(
+                request,
+                candidates=candidate_ids,
+                rejections=tuple(rejections),
+                chosen_provider=spec.provider_id,
+                chosen_model=model_id,
+                policy_decision=str(outcome.decision),
+                policy_reasons=tuple(outcome.reasons),
+                outcome="error",
+                error_code=str(code),
+                attempts=0,
+                latency_ms=None,
+                usage=None,
+                degrade_reason=None,
+                egress_target=None,
+            )
             raise GatewayError(
                 code, f"流式出站被策略拦截：{','.join(outcome.reasons)}", retryable=False
             )
@@ -673,6 +700,7 @@ class ModelGateway:
                 latency_ms=latency_ms,
                 usage=None,
                 degrade_reason=None,
+                egress_target=spec.domain,
             )
             raise
 
@@ -701,4 +729,5 @@ class ModelGateway:
             latency_ms=latency_ms,
             usage=final_usage,
             degrade_reason=None,
+            egress_target=spec.domain,
         )
