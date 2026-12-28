@@ -166,6 +166,16 @@ class AuthService:
     async def get_user(self, user_id: str) -> UserRecord | None:
         return await self._users.get_by_id(user_id)
 
+    async def verify_password(self, *, user_id: str, password: str) -> bool:
+        """重新认证（M05 L4 单次审批与重新认证，W05 消费）。
+
+        校验用户当前口令；不走登录失败计数（非登录路径），不记录口令明文。
+        """
+        user = await self._users.get_by_id(user_id)
+        if user is None or not password:
+            return False
+        return self._hasher.verify(password, user.password_hash)
+
     async def authenticate(self, token: str, *, trace_id: str = "") -> SessionRecord:
         record = await self._sessions.get_by_token_digest(token_digest(token))
         if record is None:

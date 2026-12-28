@@ -48,6 +48,9 @@ ROUTE_CREATE_TASK = "POST /tasks"
 ROUTE_COMMANDS = "POST /tasks/{id}/commands"
 TERMINAL_EVENT = "task.finished"
 
+#: 可由服务层发射的冻结非状态事件类型（W02 设计冻结；W05 增加发射通道，ADR-0005）
+EMITTABLE_EVENT_TYPES = frozenset({"approval.requested", "input.requested", "artifact.ready"})
+
 
 class TaskError(Exception):
     def __init__(
@@ -482,6 +485,64 @@ class TaskService:
         return record
 
     # -- 内部 --
+    async def apply_internal(
+        self,
+        *,
+        owner_id: str,
+        task_id: str,
+        trigger: str,
+        trace_id: str = "",
+        extra: dict | None = None,
+    ) -> TaskRecord:
+        """内部转换（Worker 与审批服务共用，W05 增加）。
+
+        与 mock_acquire/mock_complete 不同：本方法不提交 —— ApprovalService 需要与
+        审批/账本变更处于同一事务，由调用方负责 commit（ADR-0005）。
+        目标为终态时同样追加 task.finished（与 apply_command/mock_complete 一致）。
+        """
+        task = await self._tasks.get_for_owner(task_id, owner_id, lock=True)
+        if task is None:
+            raise TaskError("TASK_NOT_FOUND", "任务不存在或不可见", status=404)
+        target = internal_transition(task.status, trigger)
+        if target is None:
+            raise TaskError(
+                "TASK_STATE_CONFLICT",
+                "当前状态不允许该转换",
+                status=409,
+                details={"status": task.status.value, "trigger": trigger},
+            )
+        now = self._clock.now()
+        task.status = target
+        task.version += 1
+        task.updated_at = now
+        await self._tasks.update(task)
+        payload_extra = dict(extra or {})
+        await self._append_event(task, "task.status", trace_id=trace_id, extra=payload_extra)
+        if target in TERMINAL_STATUSES:
+            terminal_extra = dict(payload_extra)
+            terminal_extra.setdefault("outcome", target.value)
+            await self._append_event(task, TERMINAL_EVENT, trace_id=trace_id, extra=terminal_extra)
+        return task
+
+    async def emit_event(
+        self,
+        *,
+        owner_id: str,
+        task_id: str,
+        event_type: str,
+        trace_id: str = "",
+        extra: dict | None = None,
+    ) -> TaskEventRecord:
+        """发射冻结的非状态事件（approval.requested / input.requested / artifact.ready）。
+
+        不改变状态与版本；不提交，由调用方在同一事务内 commit（W05，ADR-0005）。
+        """
+        if event_type not in EMITTABLE_EVENT_TYPES:
+            raise TaskError("VALIDATION_ERROR", "不支持的事件类型", status=422)
+        task = await self._tasks.get_for_owner(task_id, owner_id)
+        if task is None:
+            raise TaskError("TASK_NOT_FOUND", "任务不存在或不可见", status=404)
+        return await self._append_event(task, event_type, trace_id=trace_id, extra=extra)
 
     async def _append_event(
         self,

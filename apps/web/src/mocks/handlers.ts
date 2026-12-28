@@ -38,6 +38,52 @@ export const artifactFixture = {
   created_at: "2026-12-28T00:00:00+00:00",
 };
 
+export const approvalFixture = {
+  id: "66666666-6666-4666-8666-666666666666",
+  task_id: "22222222-2222-4222-8222-222222222222",
+  op_key: "op-key-demo-0001",
+  digest: "d".repeat(64),
+  risk: "L4",
+  data_level: "personal",
+  status: "PENDING",
+  summary: {
+    step_id: "demo-send",
+    tool: "mock.sender",
+    tool_version: "1.0.0",
+    effect: "external_send",
+    risk: "L4",
+    data_level: "personal",
+    target: "demo:inbox",
+    params: { body: "演示外发" },
+    content_checksum: "c".repeat(64),
+    policy_version: "w05-1",
+    reasons: ["APPROVAL_REQUIRED_L4"],
+    reauth_required: true,
+    intent_version: "1",
+  },
+  expires_at: "2026-12-29T00:00:00+00:00",
+  created_at: "2026-12-28T00:00:00+00:00",
+  updated_at: "2026-12-28T00:00:00+00:00",
+  decided_at: null,
+  decided_by: null,
+};
+
+export const operationFixture = {
+  id: "77777777-7777-4777-8777-777777777777",
+  task_id: "22222222-2222-4222-8222-222222222222",
+  op_key: "op-key-demo-0001",
+  approval_id: "66666666-6666-4666-8666-666666666666",
+  tool: "mock.sender",
+  tool_version: "1.0.0",
+  logical_step: "demo-send",
+  intent_version: "1",
+  state: "CONFIRMED",
+  idempotency_key: "op-key-demo-0001",
+  has_receipt: true,
+  dispatched_at: "2026-12-28T00:00:00+00:00",
+  confirmed_at: "2026-12-28T00:00:00+00:00",
+};
+
 export const handlers = [
   http.post("/api/v1/sessions", async () => {
     return HttpResponse.json({ session: sessionFixture, csrf_token: CSRF });
@@ -79,6 +125,39 @@ export const handlers = [
     }
     return HttpResponse.json({ ...taskFixture, status: "CANCELLED" }, { status: 202 });
   }),
+
+  http.get("/api/v1/tasks/:taskId/approvals", () =>
+    HttpResponse.json({ items: [approvalFixture] }),
+  ),
+  http.post("/api/v1/tasks/:taskId/approvals/:approvalId/decision", async ({ request }) => {
+    const body = (await request.json()) as {
+      decision?: string;
+      reauth_password?: string | null;
+    };
+    if (
+      body.decision === "approve" &&
+      approvalFixture.summary.reauth_required &&
+      !body.reauth_password
+    ) {
+      return HttpResponse.json(
+        {
+          code: "REAUTH_REQUIRED",
+          message: "L4 审批需要重新认证：请提供 reauth_password",
+          trace_id: "mock",
+          retryable: false,
+          details: {},
+        },
+        { status: 403 },
+      );
+    }
+    const status = body.decision === "approve" ? "APPROVED" : "REJECTED";
+    return HttpResponse.json({
+      approval: { ...approvalFixture, status, decided_at: "2026-12-28T00:00:00+00:00" },
+    });
+  }),
+  http.get("/api/v1/tasks/:taskId/operations", () =>
+    HttpResponse.json({ items: [operationFixture] }),
+  ),
 
   http.get("/api/v1/projects", () =>
     HttpResponse.json({

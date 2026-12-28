@@ -1,4 +1,4 @@
-"""仓储实现：atlas.ports.auth / atlas.ports.task / atlas.ports.artifact 端口的
+"""仓储实现：atlas.ports.auth / task / artifact / operations 端口的
 SQLAlchemy 实现。
 
 会话只存令牌摘要；审计只存动作摘要，不存口令、Cookie 或令牌明文。
@@ -14,10 +14,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from atlas.adapters.models import (
+    ApprovalRow,
     ArtifactRow,
     AuditRow,
     AuthAttemptRow,
     IdempotencyKeyRow,
+    OperationRow,
     ProjectRow,
     RunRow,
     SessionRow,
@@ -26,9 +28,11 @@ from atlas.adapters.models import (
     UserRow,
 )
 from atlas.domain.auth import utcnow
+from atlas.domain.policy import ApprovalState, DataLevel, OperationState, RiskLevel
 from atlas.domain.task import DEFAULT_PROJECT_NAME, TaskStatus
 from atlas.ports.artifact import ArtifactRecord
 from atlas.ports.auth import SessionRecord, UserRecord
+from atlas.ports.operations import ApprovalRecord, OperationRecord
 from atlas.ports.task import (
     IdempotencyRecord,
     ProjectRecord,
@@ -639,3 +643,161 @@ class SqlArtifactRepository:
             )
             or 0
         )
+
+
+class SqlApprovalRepository:
+    def __init__(self, db: Session):
+        self._db = db
+
+    def _to_record(self, row: ApprovalRow) -> ApprovalRecord:
+        return ApprovalRecord(
+            id=str(row.id),
+            owner_id=str(row.owner_id),
+            task_id=str(row.task_id),
+            op_key=row.op_key,
+            digest=row.digest,
+            risk=RiskLevel(row.risk),
+            data_level=DataLevel(row.data_level),
+            status=ApprovalState(row.status),
+            summary=row.summary or {},
+            expires_at=row.expires_at,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            decided_at=row.decided_at,
+            decided_by=str(row.decided_by) if row.decided_by else None,
+        )
+
+    def _apply(self, row: ApprovalRow, approval: ApprovalRecord) -> None:
+        row.op_key = approval.op_key
+        row.digest = approval.digest
+        row.risk = approval.risk.value
+        row.data_level = approval.data_level.value
+        row.status = approval.status.value
+        row.summary = approval.summary
+        row.expires_at = approval.expires_at
+        row.decided_at = approval.decided_at
+        row.decided_by = uuid.UUID(approval.decided_by) if approval.decided_by else None
+        row.updated_at = approval.updated_at
+
+    async def add(self, approval: ApprovalRecord) -> None:
+        row = ApprovalRow(
+            id=uuid.UUID(approval.id),
+            owner_id=uuid.UUID(approval.owner_id),
+            task_id=uuid.UUID(approval.task_id),
+        )
+        self._apply(row, approval)
+        row.created_at = approval.created_at
+        self._db.add(row)
+        self._db.flush()
+
+    async def get(self, approval_id: str, *, lock: bool = False) -> ApprovalRecord | None:
+        stmt = select(ApprovalRow).where(ApprovalRow.id == uuid.UUID(approval_id))
+        if lock:
+            stmt = stmt.with_for_update()
+        row = self._db.scalar(stmt)
+        return self._to_record(row) if row is not None else None
+
+    async def get_active(
+        self, task_id: str, op_key: str, *, lock: bool = False
+    ) -> ApprovalRecord | None:
+        stmt = select(ApprovalRow).where(
+            ApprovalRow.task_id == uuid.UUID(task_id),
+            ApprovalRow.op_key == op_key,
+            ApprovalRow.status.in_([ApprovalState.PENDING.value, ApprovalState.APPROVED.value]),
+        )
+        if lock:
+            stmt = stmt.with_for_update()
+        row = self._db.scalar(stmt)
+        return self._to_record(row) if row is not None else None
+
+    async def list_for_task(self, task_id: str) -> list[ApprovalRecord]:
+        rows = self._db.scalars(
+            select(ApprovalRow)
+            .where(ApprovalRow.task_id == uuid.UUID(task_id))
+            .order_by(ApprovalRow.created_at, ApprovalRow.id)
+        ).all()
+        return [self._to_record(row) for row in rows]
+
+    async def update(self, approval: ApprovalRecord) -> None:
+        row = self._db.get(ApprovalRow, uuid.UUID(approval.id))
+        if row is None:  # 不变量：服务层先取后改
+            raise RuntimeError(f"approval not found: {approval.id}")
+        self._apply(row, approval)
+        self._db.flush()
+
+
+class SqlOperationRepository:
+    def __init__(self, db: Session):
+        self._db = db
+
+    def _to_record(self, row: OperationRow) -> OperationRecord:
+        return OperationRecord(
+            id=str(row.id),
+            owner_id=str(row.owner_id),
+            task_id=str(row.task_id),
+            op_key=row.op_key,
+            approval_id=str(row.approval_id),
+            tool=row.tool,
+            tool_version=row.tool_version,
+            logical_step=row.logical_step,
+            intent_version=row.intent_version,
+            request_digest=row.request_digest,
+            state=OperationState(row.state),
+            idempotency_key=row.idempotency_key,
+            external_receipt=row.external_receipt,
+            dispatched_at=row.dispatched_at,
+            confirmed_at=row.confirmed_at,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+    def _apply(self, row: OperationRow, operation: OperationRecord) -> None:
+        row.state = operation.state.value
+        row.external_receipt = operation.external_receipt
+        row.dispatched_at = operation.dispatched_at
+        row.confirmed_at = operation.confirmed_at
+        if operation.updated_at is not None:
+            row.updated_at = operation.updated_at
+
+    async def add(self, operation: OperationRecord) -> None:
+        """插入账本记录；op_key 唯一约束冲突由调用方在保存点内捕获（IntegrityError）。"""
+        row = OperationRow(
+            id=uuid.UUID(operation.id),
+            owner_id=uuid.UUID(operation.owner_id),
+            task_id=uuid.UUID(operation.task_id),
+            approval_id=uuid.UUID(operation.approval_id),
+            op_key=operation.op_key,
+            tool=operation.tool,
+            tool_version=operation.tool_version,
+            logical_step=operation.logical_step,
+            intent_version=operation.intent_version,
+            state=operation.state.value,
+            idempotency_key=operation.idempotency_key,
+            request_digest=operation.request_digest,
+        )
+        self._apply(row, operation)
+        row.created_at = operation.created_at or row.created_at
+        self._db.add(row)
+        self._db.flush()
+
+    async def get_by_op_key(self, op_key: str, *, lock: bool = False) -> OperationRecord | None:
+        stmt = select(OperationRow).where(OperationRow.op_key == op_key)
+        if lock:
+            stmt = stmt.with_for_update()
+        row = self._db.scalar(stmt)
+        return self._to_record(row) if row is not None else None
+
+    async def list_for_task(self, task_id: str) -> list[OperationRecord]:
+        rows = self._db.scalars(
+            select(OperationRow)
+            .where(OperationRow.task_id == uuid.UUID(task_id))
+            .order_by(OperationRow.created_at, OperationRow.id)
+        ).all()
+        return [self._to_record(row) for row in rows]
+
+    async def update(self, operation: OperationRecord) -> None:
+        row = self._db.get(OperationRow, uuid.UUID(operation.id))
+        if row is None:  # 不变量：服务层先取后改
+            raise RuntimeError(f"operation not found: {operation.id}")
+        self._apply(row, operation)
+        self._db.flush()
