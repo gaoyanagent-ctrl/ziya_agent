@@ -1,8 +1,8 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** S1/S2 完成 → S3 进行中：W09 沙箱、W06 知识、W11 调度已完成
-（2026-12-28），下一步 W08 调研/浏览器 → W12 完整 → W14 学习 → W13 汇总 → W15 发布。
+**当前阶段** S1/S2/S3 完成：W09 沙箱、W06 知识、W11 调度、W08 调研/浏览器均已
+完成（2026-12-28），下一步 W12 完整 → W14 学习 → W13 汇总 → W15 发布。
 
 ## 阶段状态
 
@@ -11,7 +11,7 @@
 | S0 可行性 | W00 环境核查与基线 | ✅ 完成（2026-12-27） |
 | S1 可运行骨架 | W01 身份、W02 任务事件、W10 成果、W12 骨架、W13 CI | ✅ 完成（W01/W02 2026-12-27；W10/W12 骨架/W13 起步 2026-12-28） |
 | S2 受控执行 | W03 持久化、W04 模型网关、W05 策略审批、W07 工具技能 | ✅ 完成（W05/W03/W04/W07 均 2026-12-28） |
-| S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | 🔄 进行中（W09/W06/W11 ✅ 完成 2026-12-28，余 W08） |
+| S3 四类执行能力 | W06 知识、W08 调研、W09 沙箱、W11 调度 | ✅ 完成（W09/W06/W11/W08 均 2026-12-28） |
 | S4 用户工作流 | W12 完整、W14 学习助手 | 未开始 |
 | S5 交付 | W13 汇总、W15 发布验收 | 未开始 |
 
@@ -32,7 +32,7 @@
 | W11 | 调度与通知 | W02、W05 | ✅ 完成 | 验收记录 docs/acceptance/W11-AT11.md；ADR-0011；AT11 全场景真实 PostgreSQL 验证 + worker 进程冒烟 |
 | W06 | 知识与记忆 | W04、W05、W10 | ✅ 完成 | 验收记录 docs/acceptance/W06-AT06.md；ADR-0010；拾页写路径真实联调通过（恰好一条可丢弃笔记） |
 | W09 | 开发与沙箱 | W03、W07、W10 | ✅ 完成 | 验收记录 docs/acceptance/W09-AT09.md；ADR-0009；五夹具真实 Docker 验证；真实隔离节点待 issue #6 |
-| W08 | 调研与浏览器 | W03、W04、W07、W09 | 待开始 | 搜索 API 未授权，模拟先行 |
+| W08 | 调研与浏览器 | W03、W04、W07、W09 | ✅ 完成 | 验收记录 docs/acceptance/W08-AT08.md；ADR-0012；搜索 API 未授权（#7）与真实浏览器（#26）模拟先行，子图 Worker 挂接待落地（#27） |
 | W14 | 学习助手 | W03、W06、W09 | 待开始 | |
 | W15 | 发布与验收 | W01–W14 | 待开始 | |
 
@@ -344,8 +344,41 @@ ADR-0011、验收记录 docs/acceptance/W11-AT11.md、契约快照 + 前端类�
 **回归**：make ci 全绿（单元 395 / 集成 105 / web 13 / 迁移 3 / contract-check / 密钥扫描）；
 证据：docs/acceptance/evidence/2026-12-28-W11-regression.log。
 
+## W08 阶段报告（2026-12-28）
+
+**交付物**：atlas/domain/research.py（出口守卫/URL 规范化/注入检测/结构化抽取/
+报告校验）、atlas/ports/research.py（SearchPort/FetchPort/BrowserPort/ResolverPort）、
+atlas/adapters/research/（系统解析、录制搜索模拟、真实 HTTP 抓取 + 模拟抓取、
+浏览器页面模型模拟）、atlas/application/research.py（ResearchService 五阶段管线）、
+atlas/graphs/research.py（LangGraph w08-research 子图）、fixtures/research/（AT08
+夹具）、docs/examples/w08-research-report-sample.json（报告样例）、ADR-0012、
+验收记录 docs/acceptance/W08-AT08.md。
+
+**结论**：
+1. AT08 全场景通过：动态列表页点击/翻页/截图（上限 5 页保护）、重复链接摘要
+   去重、提示注入 QUARANTINED 隔离（内容仅作数据）、内网重定向请求前拦截
+   （169.254.169.254 云元数据，绝不发请求）、冲突日期并列不裁决、全部来源
+   失败 RESEARCH_ALL_SOURCES_FAILED 不生成成功结论。
+2. 出口守卫三层（名称 → 解析 → IP）在真实 HTTP 路径与模拟路径双层验证；
+   link_local 判定先于 private（169.254.0.0/16 双属性，理由口径精确化）。
+3. 子图状态仅 JSON 可序列化视图（检查点纪律），重载荷留节点执行上下文；
+   失败路径条件边（no_results/all_sources_failed/validation_failed）。
+4. 诚实标记：真实 Playwright 未验证（#26）、搜索 API 未授权录制先行（#7）、
+   子图 Worker 挂接待落地（#27）、引用语义支持固定缺口人工抽检。
+5. 踩坑记录：以模板字面量写入正则会吞反斜杠（空白类退化为字面量 s、转义引号
+   退化为裸引号），修复后须以 repr/字符码逐一核验；ipaddress 对 169.254.0.0/16
+   同时标记 private 与 link_local，守卫判定顺序决定理由口径。
+
+**回归**：make ci 全绿（单元 431 / 集成 112 / web 13 / 迁移 3 / contract-check / 密钥扫描）；
+证据：docs/acceptance/evidence/2026-12-28-W08-regression.log。
+
 ## 更新日志
 
+- 2026-12-28：W08 调研与浏览器完成（M08，AT08 代码级验收通过：动态页点击/
+  翻页/截图、重复链接去重、注入隔离、内网重定向拦截、冲突并列、全败不结论），
+  feat/W08-research 合并回 main；ADR-0012 冻结（出口守卫三层、重定向纪律、
+  浏览器接口优先、证据/报告纪律、抽取口径、搜索模拟、子图编排）；S3 收官，
+  下一步 W12 完整。
 - 2026-12-28：W11 调度与通知完成（M11，AT11 代码级验收通过：双调度器竞争、停机
   补跑、重复上传、渠道故障、DST 补测全场景真实 PostgreSQL 验证 + worker 进程冒烟），
   feat/W11-scheduling 合并回 main；ADR-0011 冻结（触发唯一性、事务口径、补跑语义、

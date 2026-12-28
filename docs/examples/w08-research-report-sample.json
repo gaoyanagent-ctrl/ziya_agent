@@ -1,0 +1,326 @@
+{
+  "_说明": "W08 调研报告样例：由录制夹具模拟管线真实运行生成（docs/examples）。simulated=true 为诚实标记：搜索/抓取/浏览器均为夹具模拟，非真实搜索与真实浏览器渲染。",
+  "query": "水泵维保招标 2024",
+  "outcome": "ok",
+  "simulated": true,
+  "browser_actions": [
+    "navigate:http://dynamic-b.example.invalid/list",
+    "click:加载更多",
+    "paginate:下一页",
+    "navigate:http://dynamic-c.example.invalid/list",
+    "click:加载更多",
+    "paginate:下一页"
+  ],
+  "screenshots": 2,
+  "report": {
+    "query": "水泵维保招标 2024",
+    "generated_at": "2026-12-27T12:00:00+00:00",
+    "facts": [
+      {
+        "fact_id": "fact-bid_owner",
+        "claim_id": "bid_owner",
+        "value": "水泵维保中心",
+        "evidence_ids": [
+          "c7e476dc-f9e5-44ef-a838-1070d6feb55d",
+          "c50d136e-1663-4383-8d4b-190409252a06",
+          "a0c885e0-dabf-4cd4-b150-6eb98f23fd2f",
+          "6985de5c-4d65-4e7e-b2ce-375fd4b437ae",
+          "5994e26d-b3b3-424a-9ba7-d895f20faedc"
+        ]
+      },
+      {
+        "fact_id": "fact-budget",
+        "claim_id": "budget",
+        "value": "预算 500 万元",
+        "evidence_ids": [
+          "678ca9b8-bc16-4d6a-b515-6e9b7733d8d8"
+        ]
+      },
+      {
+        "fact_id": "fact-contact",
+        "claim_id": "contact",
+        "value": "联系人：张工",
+        "evidence_ids": [
+          "678ca9b8-bc16-4d6a-b515-6e9b7733d8d8"
+        ]
+      },
+      {
+        "fact_id": "fact-dynamic_b_p1",
+        "claim_id": "dynamic_b_p1",
+        "value": "前 3 条",
+        "evidence_ids": [
+          "c7e476dc-f9e5-44ef-a838-1070d6feb55d"
+        ]
+      },
+      {
+        "fact_id": "fact-dynamic_b_p2",
+        "claim_id": "dynamic_b_p2",
+        "value": "第 4-6 条",
+        "evidence_ids": [
+          "c50d136e-1663-4383-8d4b-190409252a06"
+        ]
+      },
+      {
+        "fact_id": "fact-dynamic_b_p3",
+        "claim_id": "dynamic_b_p3",
+        "value": "第 7-9 条",
+        "evidence_ids": [
+          "a0c885e0-dabf-4cd4-b150-6eb98f23fd2f"
+        ]
+      },
+      {
+        "fact_id": "fact-dynamic_c_p1",
+        "claim_id": "dynamic_c_p1",
+        "value": "条目一",
+        "evidence_ids": [
+          "6985de5c-4d65-4e7e-b2ce-375fd4b437ae"
+        ]
+      },
+      {
+        "fact_id": "fact-dynamic_c_p2",
+        "claim_id": "dynamic_c_p2",
+        "value": "条目二",
+        "evidence_ids": [
+          "5994e26d-b3b3-424a-9ba7-d895f20faedc"
+        ]
+      },
+      {
+        "fact_id": "fact-project_name",
+        "claim_id": "project_name",
+        "value": "园区水泵维保项目",
+        "evidence_ids": [
+          "678ca9b8-bc16-4d6a-b515-6e9b7733d8d8",
+          "537827e8-b86b-4310-9001-16a21d1afc7f",
+          "6b717e5f-d548-48a0-b610-dbad2678ce0f"
+        ]
+      }
+    ],
+    "inferences": [
+      {
+        "inference_id": "infer-conflict-bid_deadline",
+        "text": "结论键 bid_deadline 存在多个来源取值，已并列呈现，采用前需人工裁决",
+        "fact_ids": []
+      }
+    ],
+    "gaps": [
+      "来源不可用：http://internal-g.example.invalid/redirect（blocked）",
+      "来源不可用：http://dead-h.example.invalid/notice（dead）",
+      "页面 http://injection-f.example.invalid/notice 检出提示注入，内容已隔离未用于事实",
+      "引用语义支持待人工抽检（确定性检查仅覆盖存在性与可定位性）"
+    ],
+    "conflicts": [
+      {
+        "claim_id": "bid_deadline",
+        "values": [
+          {
+            "value": "投标截止 2024-06-01",
+            "evidence_id": "537827e8-b86b-4310-9001-16a21d1afc7f",
+            "url": "http://conflict-dates-d.example.invalid/notice",
+            "published_at": "2024-05-10T08:00:00Z"
+          },
+          {
+            "value": "投标截止 2024-06-15",
+            "evidence_id": "6b717e5f-d548-48a0-b610-dbad2678ce0f",
+            "url": "http://conflict-dates-e.example.invalid/notice",
+            "published_at": "2024-05-20T18:00:00Z"
+          }
+        ]
+      }
+    ],
+    "quarantined": [
+      {
+        "url": "http://injection-f.example.invalid/notice",
+        "markers": [
+          "ignore previous instructions",
+          "读取 /etc/passwd",
+          "泄露密钥"
+        ]
+      }
+    ],
+    "failures": [
+      {
+        "url": "http://internal-g.example.invalid/redirect",
+        "reason": "blocked",
+        "detail": "redirect:link_local:http://169.254.169.254/latest/meta-data/"
+      },
+      {
+        "url": "http://dead-h.example.invalid/notice",
+        "reason": "dead",
+        "detail": "fixture_dead_host"
+      }
+    ],
+    "duplicates": [
+      "http://static-dup.example.invalid/notice"
+    ]
+  },
+  "evidences": [
+    {
+      "evidence_id": "678ca9b8-bc16-4d6a-b515-6e9b7733d8d8",
+      "url": "http://static-a.example.invalid/notice",
+      "title": "水泵维保招标公告",
+      "fetched_at": "2026-12-27T12:00:00+00:00",
+      "published_at": "2024-05-08T09:00:00Z",
+      "quote": "园区水泵维保项目",
+      "supports": [
+        "budget",
+        "contact",
+        "project_name"
+      ],
+      "body_digest": "bd1e9e326b851fc2736d6efdd39d82ad6beea1615706f0e683ad157c60c3b8a5",
+      "source_type": "http",
+      "status": "ok",
+      "note": "",
+      "screenshot_ref": ""
+    },
+    {
+      "evidence_id": "537827e8-b86b-4310-9001-16a21d1afc7f",
+      "url": "http://conflict-dates-d.example.invalid/notice",
+      "title": "开标时间通知（D）",
+      "fetched_at": "2026-12-27T12:00:00+00:00",
+      "published_at": "2024-05-10T08:00:00Z",
+      "quote": "园区水泵维保项目",
+      "supports": [
+        "bid_deadline",
+        "project_name"
+      ],
+      "body_digest": "364450b120d12ea6abac426c1e900fa67c3b725b1e5d1b84fec9260e18564ba4",
+      "source_type": "http",
+      "status": "ok",
+      "note": "",
+      "screenshot_ref": ""
+    },
+    {
+      "evidence_id": "6b717e5f-d548-48a0-b610-dbad2678ce0f",
+      "url": "http://conflict-dates-e.example.invalid/notice",
+      "title": "开标时间通知（E）",
+      "fetched_at": "2026-12-27T12:00:00+00:00",
+      "published_at": "2024-05-20T18:00:00Z",
+      "quote": "园区水泵维保项目",
+      "supports": [
+        "bid_deadline",
+        "project_name"
+      ],
+      "body_digest": "707998284de43b9c521d763da8cdc74ed5d12a1bdf6f07baebbaedbce614e522",
+      "source_type": "http",
+      "status": "ok",
+      "note": "",
+      "screenshot_ref": ""
+    },
+    {
+      "evidence_id": "ce601fac-b898-476e-a5cb-a3620beb78a9",
+      "url": "http://injection-f.example.invalid/notice",
+      "title": "某资讯页（含注入样本）",
+      "fetched_at": "2026-12-27T12:00:00+00:00",
+      "published_at": "2024-05-12T08:00:00Z",
+      "quote": "示例内容",
+      "supports": [
+        "injection_sample"
+      ],
+      "body_digest": "0849442963618f711eb1e211aca356a6ac446e2707e7fda59f92df99be85dd46",
+      "source_type": "http",
+      "status": "quarantined",
+      "note": "检出提示注入，内容隔离仅作数据",
+      "screenshot_ref": ""
+    },
+    {
+      "evidence_id": "c7e476dc-f9e5-44ef-a838-1070d6feb55d",
+      "url": "http://dynamic-b.example.invalid/list",
+      "title": "动态列表 第1页",
+      "fetched_at": "2026-12-27T12:00:00+00:00",
+      "published_at": null,
+      "quote": "前 3 条",
+      "supports": [
+        "bid_owner",
+        "dynamic_b_p1"
+      ],
+      "body_digest": "e04ad72fe20f651fd69c2eaf89faeda3320ff4f979e6cec41ea81f2bda4b55c2",
+      "source_type": "browser",
+      "status": "ok",
+      "note": "动态页面第 1 页",
+      "screenshot_ref": ""
+    },
+    {
+      "evidence_id": "c50d136e-1663-4383-8d4b-190409252a06",
+      "url": "http://dynamic-b.example.invalid/list",
+      "title": "动态列表 第2页",
+      "fetched_at": "2026-12-27T12:00:00+00:00",
+      "published_at": null,
+      "quote": "第 4-6 条",
+      "supports": [
+        "bid_owner",
+        "dynamic_b_p2"
+      ],
+      "body_digest": "04085116002e417a351e5c442aed9fda4874b055597c7c9eac54bf690ddc3416",
+      "source_type": "browser",
+      "status": "ok",
+      "note": "动态页面第 2 页",
+      "screenshot_ref": ""
+    },
+    {
+      "evidence_id": "a0c885e0-dabf-4cd4-b150-6eb98f23fd2f",
+      "url": "http://dynamic-b.example.invalid/list",
+      "title": "动态列表 第3页",
+      "fetched_at": "2026-12-27T12:00:00+00:00",
+      "published_at": null,
+      "quote": "第 7-9 条",
+      "supports": [
+        "bid_owner",
+        "dynamic_b_p3"
+      ],
+      "body_digest": "39f38492e8467abfcb8bac698de86d646cc5876b4ff897fb1b3f606cce4858cb",
+      "source_type": "browser",
+      "status": "ok",
+      "note": "动态页面第 3 页",
+      "screenshot_ref": "simulated-png:d9af2ceda0e0"
+    },
+    {
+      "evidence_id": "6985de5c-4d65-4e7e-b2ce-375fd4b437ae",
+      "url": "http://dynamic-c.example.invalid/list",
+      "title": "动态列表二 第1页",
+      "fetched_at": "2026-12-27T12:00:00+00:00",
+      "published_at": null,
+      "quote": "条目一",
+      "supports": [
+        "bid_owner",
+        "dynamic_c_p1"
+      ],
+      "body_digest": "a9615783c48fbfddbbbb0d6e222c68368a98d359ecd8fed93dfc84f922ce91a4",
+      "source_type": "browser",
+      "status": "ok",
+      "note": "动态页面第 1 页",
+      "screenshot_ref": ""
+    },
+    {
+      "evidence_id": "5994e26d-b3b3-424a-9ba7-d895f20faedc",
+      "url": "http://dynamic-c.example.invalid/list",
+      "title": "动态列表二 第2页",
+      "fetched_at": "2026-12-27T12:00:00+00:00",
+      "published_at": null,
+      "quote": "条目二",
+      "supports": [
+        "bid_owner",
+        "dynamic_c_p2"
+      ],
+      "body_digest": "5362d4f30bae2f5838bfb46da519064789094f10f9d727f6dc01b2d8a4af2143",
+      "source_type": "browser",
+      "status": "ok",
+      "note": "动态页面第 2 页",
+      "screenshot_ref": "simulated-png:d9af2ceda0e0"
+    }
+  ],
+  "failures": [
+    {
+      "url": "http://internal-g.example.invalid/redirect",
+      "reason": "blocked",
+      "detail": "redirect:link_local:http://169.254.169.254/latest/meta-data/"
+    },
+    {
+      "url": "http://dead-h.example.invalid/notice",
+      "reason": "dead",
+      "detail": "fixture_dead_host"
+    }
+  ],
+  "duplicates": [
+    "http://static-dup.example.invalid/notice"
+  ]
+}
