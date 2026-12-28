@@ -92,10 +92,10 @@ def ip_blocked_reason(ip: str) -> str | None:
         return "invalid_ip"
     if addr.is_loopback:
         return "loopback"
+    if addr.is_link_local:
+        return "link_local"  # 含 169.254.169.254 云元数据（先于 private 判定，口径更精确）
     if addr.is_private:
         return "private"
-    if addr.is_link_local:
-        return "link_local"  # 含 169.254.169.254 云元数据
     if addr.is_reserved or addr.is_multicast or addr.is_unspecified:
         return "reserved"
     return None

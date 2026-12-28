@@ -83,6 +83,15 @@ class ResearchService:
         self._browser = browser
         self._clock = clock
 
+    @property
+    def simulated(self) -> bool:
+        """诚实标记：管线任一环节为模拟（搜索/抓取/浏览器夹具）。"""
+        return bool(
+            getattr(self._search, "simulated", False)
+            or getattr(self._fetch, "simulated", False)
+            or getattr(self._browser, "simulated", False)
+        )
+
     # -- 阶段 1：搜索 --
 
     async def search_phase(self, query: str, *, limit: int = 8) -> list[SearchResult]:
@@ -390,15 +399,10 @@ class ResearchService:
                 status=502,
             )
         report = self.report_phase(query, evidences, failures, quarantined, duplicates, bodies)
-        simulated = bool(
-            getattr(self._search, "simulated", False)
-            or getattr(self._fetch, "simulated", False)
-            or getattr(self._browser, "simulated", False)
-        )
         return ResearchRunResult(
             report=report,
             evidences=evidences,
-            simulated=simulated,
+            simulated=self.simulated,
             browser_actions=actions,
             screenshots=screenshots,
         )
