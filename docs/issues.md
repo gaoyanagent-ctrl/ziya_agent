@@ -10,7 +10,7 @@
 | 3 | P2 | Spark（qwen4）上下文上限与限流行为未知 | W00 | W04 已按保守口径落地：输出预算保留 30%（最低 256 token）+ 工具空间预留；探测不压测（避免 hammering），上限与限流行为仍待服务方文档或受控探测 | 待信息（W04 保守设计已落地） |
 | 4 | P3 | qwen4 为推理模型：max_tokens 不足时 content 为 null | W00 实测 | W04 已落地：输出预算为思维链预留空间；finish_reason=length 与格式错误区分处理（前者 TOKEN_BUDGET_EXCEEDED 提示提高预算，后者修正最多一次）；reasoning_tokens 单独记录于 usage | 已处置（W04 落地） |
 | 5 | P2 | 拾页当前令牌 scope 未确认，写路径未验证 | W00 | W06 前签发 Atlas 专用最小权限令牌（kb:read 必需，kb:write 按需）；W07 已落地 MCP 假服务与审核门（列表/参数变化审核前不可用），真实拾页接入随 W06 令牌验证 | 待 W06（W07 审核门已落地） |
-| 6 | P2 | 无隔离执行节点 | W00 | W09 接口先行 + 固定夹具；真实节点到位前 build 任务功能开关关闭 | 按文档回退 |
+| 6 | P2 | 无隔离执行节点 | W00 | W09 已交付夹具级 Docker 执行器（仅已审核夹具、功能开关默认关闭、无合格节点诚实拒绝 SANDBOX_UNAVAILABLE）+ 五夹具真实验证 + 销毁记录；真实独立隔离节点到位后接入同一端口 | 部分处置（夹具级已交付，真实节点待提供） |
 | 7 | P2 | 商业模型与搜索 API 未授权 | W00 | W04 云供应商以 HTTP 模拟器接入（ProviderSpec.simulated=true，探测结论 simulated，.example.invalid 域名不真实到达）；未授权禁止真实收费调用 | 待用户授权（W04 模拟先行） |
 | 8 | P3 | pnpm 未安装（corepack 可用） | W00 | W12 实际采用 npm + package-lock.json（ADR-0004 第 1 条），pnpm 迁移推迟至 W13 评估 | 已处置（采用替代方案） |
 | 9 | P3 | TypeScript 7 / Vite 8 为新主版本 | W00 探测 | W12 验证：tsc/vite/vitest 组合通过；openapi-typescript 不兼容另记 #18 | 已处置 |
@@ -27,6 +27,7 @@
 | 20 | P1 | Worker 独立进程未导入 atlas.graphs.graph → 图版本注册表为空 → 所有任务失败 GRAPH_VERSION_UNSUPPORTED | W03 2026-12-28 | 故障注入脚本首次运行暴露（18 项中 4 项失败）；集成测试因直接导入图模块而掩盖。修复：worker.py 显式 register_default()（幂等）；复测故障注入 18/18 通过、集成 13/13 通过 | 已处置 |
 | 21 | P2 | 事务纪律泄漏：claim_next 无候选分支与回收「跳过」分支未结束事务（持 ACCESS SHARE/行锁，阻塞后续 TRUNCATE/DDL 造成挂起）；集成测试 harness 会话未关闭 | W03 2026-12-28 | 修复：提前返回路径显式 rollback；测试侧 autouse 夹具统一关闭 harness 会话；AT03 集成 13 项与故障注入全量复测通过 | 已处置 |
 | 22 | P3 | W07 诚实标记汇总：真实 MCP（拾页）接入未验证（待 W06 令牌，#5）；工具大结果 data_ref 联动未落地（样例全部内联小结果）；ToolGateway 图编排挂接未落地（W03 图暂用假工具 atlas/graphs/tools.py；NEEDS_APPROVAL 审批消费待图编排经 W05 ApprovalService.execute_approved 接入） | W07 2026-12-28 | 网关/端口/审核门已交付并经单元与集成验证；联动项随 W09/W14 前置图挂接工单落地后复测 | 待后续工单 |
+| 23 | P3 | W09 诚实标记汇总：build 子图（LangGraph）挂接与 Worker 消费未落地（W09 交付应用层 BuildService + 执行端全套，API/图编排随后续工单）；模型驱动自动代码修复未落地（随 E04 旅程）；依赖准备阶段未落地（夹具仅标准库，非空依赖诚实拒绝）；截图交付以测试报告文本替代（容器无图形界面）；W09b 网页测试联调随 W08 浏览器适配器 | W09 2026-12-28 | ADR-0009 第 6/8 条与验收记录 W09-AT09.md 诚实标记汇总；各联动项落地后复测 | 待后续工单（E04/W08/图编排） |
 
 ## 处置规则
 
