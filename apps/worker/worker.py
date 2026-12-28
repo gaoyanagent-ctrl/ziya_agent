@@ -21,7 +21,6 @@ import socket
 import time
 from dataclasses import dataclass
 
-from langgraph.errors import GraphInterrupt
 from langgraph.types import Command
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -383,11 +382,17 @@ class AtlasWorker:
                 }
                 final = await graph.ainvoke(initial, config)
             else:
-                # 恢复：刷新活跃时间预算（等待人工不占活跃时间，§3.2 第 5 条）；
-                # 中断挂起时用服务端生成的恢复消息（客户端不得传入任意图状态）
-                pending = state_snapshot.next or ()
-                if "interrupt_wait" in pending or "approval_check" in pending:
-                    resume_value = await self._build_resume_value(db, claim)
+                # 恢复：刷新活跃时间预算（等待人工不占活跃时间，§3.2 第 5 条）。
+                # 有活动中断 → 服务端生成恢复消息（客户端不得传入任意图状态）；
+                # 无中断但有挂起节点 → 崩溃恢复，重跑挂起节点（检查点+账本保证不重做）。
+                pending_tasks = list(state_snapshot.tasks or ())
+                has_interrupt = any(getattr(t, "interrupts", ()) for t in pending_tasks)
+                if has_interrupt:
+                    reasons = _interrupt_reasons(pending_tasks)
+                    if reasons & {"approval", "approval_pending"}:
+                        resume_value = await self._build_resume_value(db, claim)
+                    else:
+                        resume_value = {"generated_by": "worker", "reason": "resume"}
                     final = await graph.ainvoke(
                         Command(
                             resume=resume_value,
@@ -401,14 +406,18 @@ class AtlasWorker:
             if isinstance(final, dict) and "__interrupt__" in final:
                 if heavy_held["value"]:
                     await slots.release("heavy", claim.run.id)
-                await execution.release_for_waiting(claim)
-                return "waiting"
-        except GraphInterrupt:
-            # 审批中断：任务已 WAITING_APPROVAL（request_approval 完成转换）；释放租约与槽位
-            if heavy_held["value"]:
-                await slots.release("heavy", claim.run.id)
-            await execution.release_for_waiting(claim)
-            return "waiting"
+                reasons = _result_interrupt_reasons(final)
+                if reasons & {"approval", "approval_pending"}:
+                    # 审批中断：任务已 WAITING_APPROVAL（request_approval 完成转换）
+                    await execution.release_for_waiting(claim)
+                    return "waiting"
+                # 暂停中断：检查点保留位置；完成暂停收尾（PAUSING → PAUSED，释放租约）
+                checkpoint_ref = "langgraph:" + claim.run.id
+                snap = await self._checkpointer.aget_tuple(config)
+                if snap is not None:
+                    checkpoint_ref += ":" + str(snap.checkpoint.get("id", ""))
+                await execution.save_pause(claim, checkpoint_ref=checkpoint_ref)
+                return "paused"
         except LeaseLostError:
             return "lease_lost"
         except Exception:
@@ -508,6 +517,27 @@ class AtlasWorker:
                     return
             finally:
                 hb_db.close()
+
+
+def _interrupt_reasons(pending_tasks: list) -> set[str]:
+    """从快照挂起任务中提取中断 reason 集合（暂停/审批分派依据）。"""
+    reasons: set[str] = set()
+    for task in pending_tasks:
+        for intr in getattr(task, "interrupts", ()) or ():
+            value = getattr(intr, "value", None)
+            if isinstance(value, dict):
+                reasons.add(str(value.get("reason", "")))
+    return reasons
+
+
+def _result_interrupt_reasons(final: dict) -> set[str]:
+    """从 ainvoke 结果的 __interrupt__ 列表中提取中断 reason 集合。"""
+    reasons: set[str] = set()
+    for intr in final.get("__interrupt__") or ():
+        value = getattr(intr, "value", None)
+        if isinstance(value, dict):
+            reasons.add(str(value.get("reason", "")))
+    return reasons
 
 
 def _thread_config(run_id: str) -> dict:

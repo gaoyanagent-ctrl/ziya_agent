@@ -100,7 +100,16 @@ def build_graph(
         # 1) 步骤边界控制检查：暂停时不启动新工具（AT03 通过条件）
         control = await runtime.check_control()
         if control == CONTROL_PAUSE:
-            return {"outcome": "paused"}
+            # 暂停 = 图中断（非终局）：检查点保留位置、不启动新工具；
+            # 恢复后由服务端生成恢复消息，节点从头重执行
+            interrupt(
+                {
+                    "reason": "pause",
+                    "step_id": step_id,
+                    "task_id": state.get("task_id", ""),
+                }
+            )
+            return {"route_hint": "step"}  # 理论不达：interrupt 挂起
         if control == CONTROL_CANCEL:
             return {"outcome": "cancelled"}
         if control == CONTROL_CANCEL_UNKNOWN:
