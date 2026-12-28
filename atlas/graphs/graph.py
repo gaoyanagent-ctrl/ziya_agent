@@ -76,6 +76,7 @@ def build_graph(
             "tool_steps": 0,
             "repair_rounds": 0,
             "repeated_count": 0,
+            "loop_anchor_cursor": 0,
             "last_tool_key": "",
             "step_attempts": {},
             "step_results": [],
@@ -125,11 +126,20 @@ def build_graph(
                 ],
             }
         # 3) 循环保护：连续相同工具参数且没有新增结果时退出并报告
+        # 计数口径：同一步骤的退避重试不计入（重试上限由 read_retry_max 控制）；
+        # 相同工具键但游标已推进（确有新增结果）时重新计数。
         key = tool_key(step_def)
-        repeated = (
-            int(state.get("repeated_count") or 0) + 1 if state.get("last_tool_key") == key else 1
-        )
-        if should_exit_repeated(state, limits, key):
+        attempts_pre = dict(state.get("step_attempts") or {})
+        is_retry = int(attempts_pre.get(step_id, 0)) > 0
+        prev_key = str(state.get("last_tool_key") or "")
+        prev_repeated = int(state.get("repeated_count") or 0)
+        anchor_cursor = int(state.get("loop_anchor_cursor") or 0)
+        if prev_key == key and not is_retry and cursor > anchor_cursor:
+            prev_repeated = 0  # 游标已推进：上一次同键调用确有结果，重新计数
+        repeated = prev_repeated if is_retry else (prev_repeated + 1 if prev_key == key else 1)
+        if not is_retry and should_exit_repeated(
+            {"last_tool_key": prev_key, "repeated_count": prev_repeated}, limits, key
+        ):
             return {
                 "outcome": "failed",
                 "errors": [
@@ -137,7 +147,11 @@ def build_graph(
                     _err("REPEAT_LOOP", "连续相同工具参数且无新增结果，退出并报告", step_id),
                 ],
             }
-        updates: dict[str, Any] = {"last_tool_key": key, "repeated_count": repeated}
+        updates: dict[str, Any] = {
+            "last_tool_key": key,
+            "repeated_count": repeated,
+            "loop_anchor_cursor": cursor,
+        }
         tool = tool_registry[str(step_def.get("tool", ""))]
         # 4) 审批路径：独立节点（请求创建 → 中断 → 外部执行）
         if tool.requires_approval:
@@ -156,7 +170,17 @@ def build_graph(
         if tool.heavy and runtime.slot_acquire is not None:
             slot_acquired = await runtime.slot_acquire("heavy")
             if not slot_acquired:
-                return {**updates, "outcome": "deferred", "deferred": "no_slot"}
+                # 延迟 = 图中断（与暂停/审批同构）：检查点保留位置，
+                # Worker 收尾为延迟排队（RETRY_WAIT + 未来 available_at），恢复后重跑本步骤
+                interrupt(
+                    {
+                        "reason": "defer",
+                        "deferred": "no_slot",
+                        "step_id": step_id,
+                        "task_id": state.get("task_id", ""),
+                    }
+                )
+                return {"route_hint": "step"}  # 理论不达：interrupt 挂起
         # 6) 执行：只读临时错误退避重试；写效果未知进入核查
         attempts = dict(state.get("step_attempts") or {})
         attempt_no = int(attempts.get(step_id, 0)) + 1
@@ -233,7 +257,16 @@ def build_graph(
         step_id = str(step_def.get("step_id", ""))
         tool = tool_registry[str(step_def.get("tool", ""))]
         # 中断前写入采用稳定键：request_approval 幂等（同键同摘要返回原审批）
-        rec = await runtime.request_approval(
+        request_fn = runtime.request_approval
+        if request_fn is None:  # 理论不达：step 节点路由前已检查
+            return {
+                "outcome": "failed",
+                "errors": [
+                    *(state.get("errors") or []),
+                    _err("APPROVAL_UNAVAILABLE", "审批通道未接入", step_id),
+                ],
+            }
+        rec = await request_fn(
             task_id=str(state.get("task_id", "")),
             owner_id=str(state.get("owner_id", "")),
             step_id=step_id,

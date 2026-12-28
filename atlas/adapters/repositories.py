@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
+from typing import cast
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -625,7 +627,7 @@ class SqlRunRepository:
             )
             .values(lease_until=lease_until, updated_at=now)
         )
-        return result.rowcount == 1
+        return cast(CursorResult, result).rowcount == 1
 
     async def fenced_touch(
         self,
@@ -661,7 +663,7 @@ class SqlRunRepository:
             )
             .values(**values)
         )
-        return result.rowcount == 1
+        return cast(CursorResult, result).rowcount == 1
 
     async def find_expired(self, now: datetime, limit: int = 50) -> list[RunRecord]:
         stmt = (
@@ -954,7 +956,7 @@ class SqlHeavySlotRepository:
             )
             .values(holder_run_id=None, holder_task_id=None, holder_worker="", lease_until=None)
         )
-        return result.rowcount == 1
+        return cast(CursorResult, result).rowcount == 1
 
     async def find_expired(self, now: datetime, limit: int = 50) -> list[HeavySlotRecord]:
         stmt = (

@@ -25,6 +25,7 @@ depends_on: abc.Sequence[str] | None = None
 
 SCHEMA = "app"
 
+
 def upgrade() -> None:
     op.execute(sa.text("ALTER TABLE app.runs ADD COLUMN active BOOLEAN NOT NULL DEFAULT true"))
     # 软去重：每任务仅保留最新一行为活动运行（按 epoch、created_at 取最新）
@@ -34,7 +35,8 @@ def upgrade() -> None:
             + SCHEMA
             + ".runs r SET active = false WHERE EXISTS (SELECT 1 FROM "
             + SCHEMA
-            + ".runs r2 WHERE r2.task_id = r.task_id AND (r2.epoch, r2.created_at, r2.id) > (r.epoch, r.created_at, r.id))"
+            + ".runs r2 WHERE r2.task_id = r.task_id "
+            + "AND (r2.epoch, r2.created_at, r2.id) > (r.epoch, r.created_at, r.id))"
         )
     )
     op.create_index(

@@ -92,6 +92,8 @@ class ExecutionService:
         now = self._clock.now()
         task = await self._tasks.claim_candidate(now)
         if task is None:
+            # 无到期候选：立即结束事务，避免持有 ACCESS SHARE 锁阻塞 TRUNCATE/DDL
+            self._db.rollback()
             return None
         target = internal_transition(task.status, "acquire")
         if target is None:  # 理论不可达：候选仅 QUEUED/RETRY_WAIT
@@ -128,6 +130,7 @@ class ExecutionService:
         await self._tasks.update(task)
         await self._append_event(task, "task.status", trace_id=trace_id, extra={"epoch": run.epoch})
         self._db.commit()
+        assert run.lease_until is not None  # 领取事务内必然已设置
         return LeaseClaim(
             task=task,
             run=run,
@@ -429,6 +432,8 @@ class ExecutionService:
         """
         run = await self._runs.get_by_id(run_id)
         if run is None or not run.active:
+            # 无可回收运行：结束事务，避免持有锁
+            self._db.rollback()
             return "skipped"
         task = await self._tasks.lock_by_id(run.task_id)
         if task is None:

@@ -45,6 +45,7 @@ class AtlasGraphState(TypedDict, total=False):
     repair_rounds: int
     last_tool_key: str
     repeated_count: int
+    loop_anchor_cursor: int  # 设置 last_tool_key 时的游标（循环保护计数口径）
     step_attempts: dict[str, int]
     # -- worker 协作字段 --
     step_results: list[dict]  # 仅小摘要；大结果存引用

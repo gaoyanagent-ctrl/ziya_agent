@@ -36,7 +36,7 @@ class GraphRuntime:
     #: 审批请求（幂等、稳定键；内部完成 WAITING_APPROVAL 转换）
     request_approval: Callable[..., Awaitable[dict[str, Any]]] | None = None
     #: 审批记录查询（恢复时服务端生成恢复消息的依据）
-    get_approval: Callable[[str], Awaitable[dict[str, Any]] | None] = field(
+    get_approval: Callable[[str], Awaitable[dict[str, Any] | None]] = field(
         default=lambda _aid: _always(None)  # type: ignore[arg-type]
     )
     #: 批准后外部执行（操作账本 ledger-first，至多一次）

@@ -21,6 +21,8 @@ import socket
 import time
 from dataclasses import dataclass
 
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -107,7 +109,7 @@ class AtlasWorker:
         if not self._config.worker_id:
             self._config.worker_id = default_worker_id()
         self._limits = limits
-        self._checkpointer = None
+        self._checkpointer: AsyncPostgresSaver | None = None
         self._lease_lost = False
         self._stop = asyncio.Event()
 
@@ -226,14 +228,14 @@ class AtlasWorker:
                 raise LeaseLostError(claim.run.id, details={"epoch": claim.run.epoch})
             repo = SqlTaskRepository(db)
             task = await repo.lock_by_id(claim.task.id)
-            await db.rollback()  # 只读检查：立即释放锁与快照
+            db.rollback()  # 只读检查：立即释放锁与快照
             if task is None:
                 return CONTROL_CANCEL
             if task.status is TaskStatus.PAUSING:
                 return CONTROL_PAUSE
             if task.status is TaskStatus.CANCELLING:
                 unknown = await execution.has_unknown_write(claim.task.id)
-                await db.rollback()
+                db.rollback()
                 return CONTROL_CANCEL_UNKNOWN if unknown else CONTROL_CANCEL
             if task.status in (
                 TaskStatus.CANCELLED,
@@ -282,7 +284,7 @@ class AtlasWorker:
         async def get_approval(approval_id: str) -> dict | None:
             repo = SqlApprovalRepository(db)
             record = await repo.get(approval_id)
-            await db.rollback()
+            db.rollback()
             if record is None:
                 return None
             return {"id": record.id, "state": record.status.value, "task_id": record.task_id}
@@ -411,6 +413,14 @@ class AtlasWorker:
                     # 审批中断：任务已 WAITING_APPROVAL（request_approval 完成转换）
                     await execution.release_for_waiting(claim)
                     return "waiting"
+                if "defer" in reasons:
+                    # 槽位延迟中断：检查点保留位置；任务延迟排队（禁止忙等，§3.2 第 2 条）
+                    await execution.defer_to_retry_wait(
+                        claim,
+                        delay_seconds=SLOT_RETRY_DELAY_SECONDS,
+                        reason="no_slot",
+                    )
+                    return "deferred"
                 # 暂停中断：检查点保留位置；完成暂停收尾（PAUSING → PAUSED，释放租约）
                 checkpoint_ref = "langgraph:" + claim.run.id
                 snap = await self._checkpointer.aget_tuple(config)
@@ -487,7 +497,7 @@ class AtlasWorker:
         """服务端生成恢复消息：依据操作账本/审批记录，而非客户端输入。"""
         repo = SqlApprovalRepository(db)
         records = await repo.list_for_task(claim.task.id)
-        await db.rollback()
+        db.rollback()
         active = [r for r in records if r.status.value not in ("REJECTED", "EXPIRED")]
         if not active:
             return {"approval_id": "", "generated_by": "worker"}
@@ -540,7 +550,7 @@ def _result_interrupt_reasons(final: dict) -> set[str]:
     return reasons
 
 
-def _thread_config(run_id: str) -> dict:
+def _thread_config(run_id: str) -> RunnableConfig:
     return {"configurable": {"thread_id": run_id}}
 
 

@@ -6,6 +6,8 @@ thread_id = run.id（Atlas-02 §2：检查点以 run.id 作为 thread_id）。
 """
 
 from __future__ import annotations
+
+from typing import Any, cast
 from urllib.parse import quote
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -46,7 +48,8 @@ async def make_checkpointer(
         kwargs={"autocommit": True},
     )
     await pool.open(wait=True)
-    saver = AsyncPostgresSaver(pool)
+    # psycopg 连接池行类型与 saver 声明不同；运行时兼容，显式 cast 通过类型检查
+    saver = AsyncPostgresSaver(cast("AsyncConnectionPool[AsyncConnection[dict[str, Any]]]", pool))
     await saver.setup()
     return saver
 
