@@ -21,6 +21,11 @@ case "${1:-help}" in
       setsid nohup uv run python -m apps.worker.worker >> var/atlas-worker.log 2>&1 < /dev/null &
       echo "Worker 已启动（常驻循环，日志 var/atlas-worker.log）"
     fi
+    # A06 修复：调度 Worker 纳入开发服务管理（常驻循环，15s 扫描间隔）
+    if ! is_running "apps.scheduler.worker"; then
+      setsid nohup uv run python -m apps.scheduler.worker --interval 15 >> var/atlas-scheduler.log 2>&1 < /dev/null &
+      echo "Scheduler 已启动（常驻循环，日志 var/atlas-scheduler.log）"
+    fi
     if ! is_running "frpc -c $REPO_DIR/var/frp/frpc.toml"; then
       setsid nohup /opt/frp/frpc -c "$REPO_DIR/var/frp/frpc.toml" > var/frpc.log 2>&1 < /dev/null &
       echo "frpc 隧道已启动（日志 var/frpc.log）"
@@ -29,11 +34,13 @@ case "${1:-help}" in
   stop)
     pkill -f "uvicorn apps.api.main:app" 2>/dev/null && echo "API 已停止" || echo "API 未在运行"
     pkill -f "apps.worker.worker" 2>/dev/null && echo "Worker 已停止" || echo "Worker 未在运行"
+    pkill -f "apps.scheduler.worker" 2>/dev/null && echo "Scheduler 已停止" || echo "Scheduler 未在运行"
     pkill -f "frpc -c $REPO_DIR/var/frp/frpc.toml" 2>/dev/null && echo "frpc 已停止" || echo "frpc 未在运行"
     ;;
   status)
     is_running "uvicorn apps.api.main:app" && echo "API：运行中" || echo "API：未运行"
     is_running "apps.worker.worker" && echo "Worker：运行中" || echo "Worker：未运行"
+    is_running "apps.scheduler.worker" && echo "Scheduler：运行中" || echo "Scheduler：未运行"
     is_running "frpc -c $REPO_DIR/var/frp/frpc.toml" && echo "frpc：运行中" || echo "frpc：未运行"
     curl -s -m 3 "http://127.0.0.1:$API_PORT/livez" && echo "（本机探针正常）" || true
     ;;

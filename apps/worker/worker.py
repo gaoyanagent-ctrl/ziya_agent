@@ -107,6 +107,9 @@ class WorkerConfig:
     poll_seconds: float = 2.0
     max_runs: int | None = None  # 处理 N 个任务后退出（None=无限）
     idle_exit_seconds: float | None = None  # 空闲超过该秒数且未达 max_runs 时退出（脚本用）
+    # A03 修复：模拟工具（fake.* / w03-1 默认图）仅限测试模式显式开启；
+    # 生产路径默认禁用，能力缺失时任务诚实失败而非生成模拟成功回执。
+    allow_simulated_tools: bool = False
 
 
 def default_worker_id() -> str:
@@ -280,6 +283,28 @@ class AtlasWorker:
 
     async def _execute_inner(self, claim: LeaseClaim, db: Session) -> str:
         execution = self._execution(db)
+        # A03 修复：生产执行路径禁用模拟兜底——w03-1 默认图（fake.* 工具）未获准
+        # 时诚实失败并明确告知不可用，绝不生成真实成功回执（含旧运行恢复）。
+        if claim.run.graph_version == GRAPH_VERSION and not self._config.allow_simulated_tools:
+            await execution.save_progress(
+                claim,
+                checkpoint_ref="",
+                remaining_steps=None,
+                step_event={
+                    "step_id": "capability-gate",
+                    "code": "CAPABILITY_UNAVAILABLE",
+                    "message": (
+                        "任务类型 "
+                        + str(claim.task.kind)
+                        + " 尚无真实执行能力；模拟工具已在生产路径禁用（审查项 A03），"
+                        "任务不会以模拟结果标记成功"
+                    ),
+                },
+            )
+            await execution.complete(
+                claim, outcome=TaskStatus.FAILED, error_code="CAPABILITY_UNAVAILABLE"
+            )
+            return "failed:CAPABILITY_UNAVAILABLE"
         slots = HeavySlotService(slots=SqlHeavySlotRepository(db), clock=self._clock, db=db)
         task_service = TaskService(
             tasks=SqlTaskRepository(db),
@@ -317,6 +342,13 @@ class AtlasWorker:
             )
 
         async def emit_step(event: dict) -> None:
+            if (
+                self._config.allow_simulated_tools
+                and claim.run.graph_version == GRAPH_VERSION
+                and "simulated" not in event
+            ):
+                # A03：测试模式下模拟结果清晰标识，不得与真实交付混淆
+                event = {**event, "simulated": True}
             ref = "langgraph:" + claim.run.id
             checkpoint_id = ""
             if self._checkpointer is not None:
@@ -557,10 +589,22 @@ class AtlasWorker:
                 has_interrupt = any(getattr(t, "interrupts", ()) for t in pending_tasks)
                 if has_interrupt:
                     reasons = _interrupt_reasons(pending_tasks)
+                    consumed_reply = False
                     if reasons & {"approval", "approval_pending"}:
                         resume_value = await self._build_resume_value(db, claim)
                     else:
-                        resume_value = {"generated_by": "worker", "reason": "resume"}
+                        # A02：等待输入类中断——消费任务暂存的回复内容（一次性）；
+                        # 无暂存时保持服务端生成口径，客户端不得传入任意图状态
+                        pending = (claim.task.pending_input or "").strip()
+                        if pending:
+                            resume_value = {
+                                "answer": pending,
+                                "generated_by": "worker",
+                                "reason": "user_reply",
+                            }
+                            consumed_reply = True
+                        else:
+                            resume_value = {"generated_by": "worker", "reason": "resume"}
                     final = await graph.ainvoke(
                         Command(
                             resume=resume_value,
@@ -568,6 +612,9 @@ class AtlasWorker:
                         ),
                         config,
                     )
+                    if consumed_reply:
+                        # A02：恢复调用成功即视为消费完成，清空暂存（崩溃时保留待重试）
+                        await self._clear_pending_input(db, claim)
                 else:
                     final = await graph.ainvoke(None, config)
             # LangGraph 1.x 中断语义：ainvoke 返回结果携带 __interrupt__（不抛异常）
@@ -678,6 +725,15 @@ class AtlasWorker:
             claim, outcome=TaskStatus.FAILED, error_code="GRAPH_UNKNOWN_OUTCOME"
         )
         return "failed:GRAPH_UNKNOWN_OUTCOME"
+
+    async def _clear_pending_input(self, db: Session, claim: LeaseClaim) -> None:
+        """A02：回复内容消费完成后清空任务暂存（内部整理，不递增版本）。"""
+        repo = SqlTaskRepository(db)
+        task = await repo.lock_by_id(claim.task.id)
+        if task is not None and task.pending_input:
+            task.pending_input = None
+            await repo.update(task)
+        db.commit()
 
     async def _build_resume_value(self, db: Session, claim: LeaseClaim) -> dict:
         """服务端生成恢复消息：依据操作账本/审批记录，而非客户端输入。"""
@@ -803,6 +859,12 @@ def main() -> None:
     parser.add_argument("--idle-exit", type=float, default=None, help="空闲 N 秒后退出")
     parser.add_argument("--lease-seconds", type=int, default=LEASE_SECONDS)
     parser.add_argument("--heartbeat-seconds", type=int, default=HEARTBEAT_SECONDS)
+    parser.add_argument(
+        "--allow-simulated",
+        action="store_true",
+        default=os.environ.get("ATLAS_ALLOW_SIMULATED_TOOLS", "") == "1",
+        help="测试模式：允许 fake.* 模拟工具（默认禁用，A03）",
+    )
     args = parser.parse_args()
     config = WorkerConfig(
         worker_id=args.worker_id,
@@ -810,6 +872,7 @@ def main() -> None:
         heartbeat_seconds=args.heartbeat_seconds,
         max_runs=args.max_runs,
         idle_exit_seconds=args.idle_exit,
+        allow_simulated_tools=bool(args.allow_simulated),
     )
     worker = build_worker(config)
 

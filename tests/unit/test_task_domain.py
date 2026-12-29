@@ -62,7 +62,8 @@ ALL_STATUSES = list(TaskStatus)
             "not_executed",
             TaskStatus.CANCELLED,
         ),
-        (TaskStatus.NEEDS_REVIEW, TaskCommand.RECONCILE, None, TaskStatus.QUEUED),
+        # A01 修复：RECONCILE 必须显式给出结论；缺结论时不再自动排队
+        (TaskStatus.NEEDS_REVIEW, TaskCommand.RECONCILE, None, None),
         (TaskStatus.RUNNING, TaskCommand.RECONCILE, None, None),
         # rerun：仅终态（ADR-0002 冻结）
         (TaskStatus.SUCCEEDED, TaskCommand.RERUN, None, TaskStatus.SUCCEEDED),

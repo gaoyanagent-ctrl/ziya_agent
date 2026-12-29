@@ -322,6 +322,7 @@ class SqlTaskRepository:
             parent_id=str(row.parent_id) if row.parent_id else None,
             created_at=row.created_at,
             updated_at=row.updated_at,
+            pending_input=row.pending_input,
         )
 
     def _apply(self, row: TaskRow, task: TaskRecord) -> None:
@@ -334,6 +335,7 @@ class SqlTaskRepository:
         row.priority = task.priority
         row.available_at = task.available_at
         row.parent_id = uuid.UUID(task.parent_id) if task.parent_id else None
+        row.pending_input = task.pending_input
         row.updated_at = task.updated_at
 
     async def add(self, task: TaskRecord) -> None:

@@ -70,11 +70,15 @@ def command_transition(
 
     if command is TaskCommand.RECONCILE:
         # NEEDS_REVIEW | 核对已成功或确认未执行 | QUEUED 或 CANCELLED
+        # A01 修复：必须给出明确结论（succeeded/not_executed）才可解除冻结；
+        # 未指定结论时不得自动排队（服务层先以 422 拒绝，此处兜底返回 None）。
         if status is not TaskStatus.NEEDS_REVIEW:
             return None
         if resolution == "not_executed":
             return TaskStatus.CANCELLED
-        return TaskStatus.QUEUED
+        if resolution == "succeeded":
+            return TaskStatus.QUEUED
+        return None
 
     if command is TaskCommand.RERUN:
         # 用户显式重跑创建关联的新任务；W02 冻结为仅终态可重跑（ADR-0002）

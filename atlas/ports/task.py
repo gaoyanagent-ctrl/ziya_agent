@@ -39,6 +39,8 @@ class TaskRecord:
     created_at: datetime
     updated_at: datetime
     last_seq: int = 0  # 由服务层从事件表取数填充，不持久化
+    # A02：reply 命令提交的输入内容（WAITING_INPUT 等待期间暂存，Worker 恢复时消费一次后清空）
+    pending_input: str | None = None
 
 
 @dataclass(frozen=True)

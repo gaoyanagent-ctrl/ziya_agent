@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
+from atlas.domain.policy import OperationState, operation_transition
 from atlas.domain.task import (
     TERMINAL_STATUSES,
     TaskCommand,
@@ -24,7 +25,8 @@ from atlas.domain.task import (
     command_transition,
     internal_transition,
 )
-from atlas.ports.auth import Clock
+from atlas.ports.auth import AuditSink, Clock
+from atlas.ports.operations import OperationRepository
 from atlas.ports.task import (
     IdempotencyRecord,
     IdempotencyRepository,
@@ -51,6 +53,11 @@ TERMINAL_EVENT = "task.finished"
 #: 可由服务层发射的冻结非状态事件类型（W02 设计冻结；W05 增加发射通道，ADR-0005）
 EMITTABLE_EVENT_TYPES = frozenset({"approval.requested", "input.requested", "artifact.ready"})
 
+#: A01 修复：人工核查明确拒绝的占位证据（旧前端在输入为空时自动填入「（无）」）
+RECONCILE_PLACEHOLDER_EVIDENCE = frozenset(
+    {"（无）", "(无)", "无", "none", "n/a", "null", "-", "—", "nil"}
+)
+
 
 class TaskError(Exception):
     def __init__(
@@ -74,6 +81,32 @@ def request_hash(body: dict) -> str:
     """规范化请求摘要：键排序、紧凑分隔符、UTF-8。"""
     raw = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _evidence_digest(evidence: str) -> str:
+    """A01：证据正文的受控引用（SHA-256 摘要前 16 位），正文不落库不外发。"""
+    return hashlib.sha256((evidence or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _validate_reconcile(resolution: str | None, evidence: str) -> None:
+    """A01：核查命令必须给出明确结论与有效证据，否则 422 拒绝且任务保持冻结。"""
+    if resolution not in ("succeeded", "not_executed"):
+        raise TaskError(
+            "VALIDATION_ERROR",
+            "核查命令必须给出明确结论（succeeded / not_executed）",
+            status=422,
+        )
+    text = (evidence or "").strip()
+    if (
+        not text
+        or text in RECONCILE_PLACEHOLDER_EVIDENCE
+        or text.lower() in RECONCILE_PLACEHOLDER_EVIDENCE
+    ):
+        raise TaskError(
+            "VALIDATION_ERROR",
+            "核查命令必须附带有效证据（不接受空值或占位文本）",
+            status=422,
+        )
 
 
 def encode_cursor(created_at: datetime, task_id: str) -> str:
@@ -107,6 +140,8 @@ class TaskService:
         runs: RunRepository,
         clock: Clock,
         db: Session,
+        operations: OperationRepository | None = None,
+        audit: AuditSink | None = None,
     ):
         self._tasks = tasks
         self._events = events
@@ -115,6 +150,9 @@ class TaskService:
         self._runs = runs
         self._clock = clock
         self._db = db
+        # A01：核查命令需要同步 UNKNOWN 操作账本并写审计；未注入时仅做任务状态转换（单测夹具）
+        self._operations = operations
+        self._audit = audit
 
     # -- 查询 --
 
@@ -366,6 +404,7 @@ class TaskService:
         trace_id: str,
         resolution: str | None = None,
         evidence: str = "",
+        input_ref: str = "",
     ) -> CreatedTask:
         # 锁定任务行后按提交顺序处理（Atlas-02 §3.1）
         task = await self._tasks.get_for_owner(task_id, owner_id, lock=True)
@@ -378,6 +417,11 @@ class TaskService:
                 status=409,
                 details={"current_version": task.version},
             )
+        # A01/A02 修复：命令内容校验先于状态转换；422 拒绝时任务保持原状态（冻结）
+        if command is TaskCommand.RECONCILE:
+            _validate_reconcile(resolution, evidence)
+        if command is TaskCommand.REPLY and not input_ref.strip():
+            raise TaskError("VALIDATION_ERROR", "回复命令必须附带输入内容", status=422)
         target = command_transition(task.status, command, resolution)
         if target is None:
             raise TaskError(
@@ -386,8 +430,6 @@ class TaskService:
                 status=409,
                 details={"status": task.status.value, "action": command.value},
             )
-        if command is TaskCommand.RECONCILE and not evidence.strip():
-            raise TaskError("VALIDATION_ERROR", "核查命令必须附证据", status=422)
 
         if command is TaskCommand.RERUN:
             child = await self._create_child(task, trace_id)
@@ -398,10 +440,18 @@ class TaskService:
         task.status = target
         task.version += 1
         task.updated_at = now
+        if command is TaskCommand.REPLY:
+            # A02：回复内容持久化到任务行，Worker 恢复中断时消费一次后清空
+            task.pending_input = input_ref
         await self._tasks.update(task)
-        await self._append_event(
-            task, "task.status", trace_id=trace_id, extra={"action": command.value}
-        )
+        command_extra: dict = {"action": command.value}
+        if command is TaskCommand.RECONCILE:
+            command_extra["resolution"] = resolution
+            command_extra["evidence_digest"] = _evidence_digest(evidence)
+        await self._append_event(task, "task.status", trace_id=trace_id, extra=command_extra)
+        if command is TaskCommand.RECONCILE:
+            # A01：同步 UNKNOWN 操作账本结论并写审计记录（证据只存受控摘要引用）
+            await self._sync_reconcile_ledger(task, resolution, evidence, trace_id)
         if target in TERMINAL_STATUSES:
             await self._append_event(
                 task,
@@ -411,6 +461,47 @@ class TaskService:
             )
         self._db.commit()
         return CreatedTask(202, self.snapshot(task))
+
+    async def _sync_reconcile_ledger(
+        self, task: TaskRecord, resolution: str | None, evidence: str, trace_id: str
+    ) -> None:
+        """A01：人工核查结论同步到操作账本（UNKNOWN → CONFIRMED/NOT_SENT）并写审计。
+
+        证据正文不入账本与事件流，只持久化 SHA-256 摘要作为受控证据引用；
+        并发/重放安全：任务行已加锁且版本递增，账本状态机拒绝重复转换。
+        """
+        now = self._clock.now()
+        if self._operations is not None:
+            operations = await self._operations.list_for_task(task.id)
+            trigger = "confirm" if resolution == "succeeded" else "not_sent"
+            for operation in operations:
+                if operation.owner_id != task.owner_id:
+                    continue
+                if operation.state is not OperationState.UNKNOWN:
+                    continue
+                transition = operation_transition(operation.state, trigger)
+                if transition is None:
+                    continue
+                operation.state = transition
+                operation.external_receipt = {
+                    "source": "manual_review",
+                    "conclusion": resolution,
+                    "evidence_digest": _evidence_digest(evidence),
+                    "reviewed_at": now.isoformat(),
+                }
+                if transition is OperationState.CONFIRMED:
+                    operation.confirmed_at = now
+                operation.updated_at = now
+                await self._operations.update(operation)
+        if self._audit is not None:
+            await self._audit.record(
+                actor_id=task.owner_id,
+                action="task.reconcile",
+                target=task.id,
+                outcome=str(resolution),
+                trace_id=trace_id,
+                now=now,
+            )
 
     async def _create_child(self, parent: TaskRecord, trace_id: str) -> TaskRecord:
         now = self._clock.now()

@@ -532,7 +532,7 @@ def test_at05_crash_before_receipt_then_reconcile(engine: Engine, seeded_admin: 
             assert again.created is False
             assert sender.count == 1
 
-            # 用户核对已成功：RECONCILE 命令 NEEDS_REVIEW → QUEUED（须附证据）
+            # 用户核对已成功：RECONCILE 命令 NEEDS_REVIEW → QUEUED（须附明确结论与证据，A01）
             fresh = await bundle.tasks.get_for_owner(task_id, owner)
             assert fresh is not None
             await bundle.task_service.apply_command(
@@ -541,6 +541,7 @@ def test_at05_crash_before_receipt_then_reconcile(engine: Engine, seeded_admin: 
                 command=TaskCommand.RECONCILE,
                 expected_version=fresh.version,
                 trace_id="at05-reconcile",
+                resolution="succeeded",
                 evidence="下游回执 external_id=" + external_id,
             )
             assert await get_task_status(bundle, task_id) is TaskStatus.QUEUED

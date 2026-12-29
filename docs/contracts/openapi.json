@@ -78,6 +78,12 @@
             "title": "Evidence",
             "type": "string"
           },
+          "input_ref": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Input Ref",
+            "type": "string"
+          },
           "resolution": {
             "anyOf": [
               {

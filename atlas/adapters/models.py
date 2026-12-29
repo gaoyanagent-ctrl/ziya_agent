@@ -281,6 +281,8 @@ class TaskRow(Base):
         ForeignKey(f"{SCHEMA}.tasks.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # A02：reply 输入暂存列（Worker 恢复消费一次后清空）
+    pending_input: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

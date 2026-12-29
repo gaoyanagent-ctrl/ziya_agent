@@ -99,6 +99,9 @@ def get_scope(request: Request) -> Generator[RequestScope, None, None]:
             runs=SqlRunRepository(db),
             clock=state.clock,
             db=db,
+            # A01：核查命令同步 UNKNOWN 操作账本并写审计
+            operations=SqlOperationRepository(db),
+            audit=SqlAuditSink(db),
         )
         approval_service = ApprovalService(
             tasks=SqlTaskRepository(db),

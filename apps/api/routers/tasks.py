@@ -78,6 +78,9 @@ class CommandRequest(BaseModel):
     action: Literal["pause", "resume", "cancel", "reply", "reconcile", "rerun"]
     resolution: Literal["succeeded", "not_executed"] | None = None
     evidence: str = Field(default="", max_length=4000)
+    # A02 修复：Atlas-02 §6 命令可附 input_ref（回复内容）或核查证据；
+    # 旧实现缺失该字段导致前端 reply 请求被 extra_forbidden 拒绝。
+    input_ref: str = Field(default="", max_length=4000)
 
 
 def _map_task_error(exc: TaskError) -> ApiError:
@@ -195,6 +198,7 @@ async def apply_command(
             trace_id=scope.trace_id,
             resolution=body.resolution,
             evidence=body.evidence,
+            input_ref=body.input_ref,
         )
     except TaskError as exc:
         raise _map_task_error(exc) from exc

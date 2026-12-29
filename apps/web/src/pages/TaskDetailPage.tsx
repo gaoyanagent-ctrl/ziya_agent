@@ -1,10 +1,14 @@
-/* 任务详情（W12 升级）：快照（状态徽章）+ 命令（If-Match 版本；409 冲突提示并
- * 自动刷新最新内容）+ 审批面板（W05）+ SSE 事件流（缺口补史计数）。 */
+/* 任务详情（W12 升级 + W20 审查修复）：快照（状态徽章）+ 命令（If-Match 版本；409 冲突提示并
+ * 自动刷新最新内容）+ 审批面板（W05）+ SSE 事件流（缺口补史计数）。
+ *
+ * A01：核查命令必须给出明确结论与有效证据；不再自动填入占位文本「（无）」。
+ * A02：回复命令按 Atlas-02 §6 发送 input_ref；命令体使用契约类型，移除强制转换。 */
 
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useTask, useTaskCommand, useTaskEvents } from '../api/hooks';
 import { ApiClientError } from '../api/client';
+import type { CommandRequest } from '../api/types';
 import { StatusBadge } from '../components/StatusBadge';
 import { ApprovalPanel } from './ApprovalPanel';
 
@@ -17,13 +21,32 @@ const ACTION_LABELS: Record<string, string> = {
   rerun: '重跑',
 };
 
+type TaskAction = NonNullable<CommandRequest['action']>;
+
+const TASK_ACTIONS: readonly string[] = [
+  'pause',
+  'resume',
+  'cancel',
+  'reply',
+  'reconcile',
+  'rerun',
+];
+
+function isTaskAction(value: string): value is TaskAction {
+  return TASK_ACTIONS.includes(value);
+}
+
+type ReconcileResolution = NonNullable<NonNullable<CommandRequest['resolution']>>;
+
 export function TaskDetailPage() {
   const { taskId = '' } = useParams();
   const task = useTask(taskId);
   const command = useTaskCommand(taskId);
   const { events, connected, closed, gapBackfills } = useTaskEvents(taskId);
   const [evidence, setEvidence] = useState('');
+  const [resolution, setResolution] = useState<'' | ReconcileResolution>('');
   const [conflict, setConflict] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
 
   const snapshot = task.data;
   const version = snapshot?.version ?? 0;
@@ -37,20 +60,49 @@ export function TaskDetailPage() {
   }, [command.isError, command.error, task]);
 
   function sendAction(action: string) {
-    const body: Record<string, unknown> = { action };
-    if (action === 'reconcile') body['evidence'] = evidence || '（无）';
-    if (action === 'reply') body['input_ref'] = evidence;
-    command.mutate({ ...body, version } as never);
+    setLocalError(null);
+    if (!isTaskAction(action)) {
+      setLocalError('未知命令类型');
+      return;
+    }
+    // 契约中 evidence/input_ref 带默认值（openapi-typescript 标记为必填），
+    // 此处显式初始化空串，按命令类型覆写。
+    const body: CommandRequest = { action, evidence: '', input_ref: '' };
+    if (action === 'reconcile') {
+      // A01：明确结论 + 有效证据缺一不可，前端先行拦截（后端同样校验）
+      if (!resolution) {
+        setLocalError('核查必须选择明确结论（下游已成功 / 确认未执行）');
+        return;
+      }
+      if (!evidence.trim()) {
+        setLocalError('核查必须附带有效证据');
+        return;
+      }
+      body.resolution = resolution;
+      body.evidence = evidence;
+    }
+    if (action === 'reply') {
+      // A02：回复内容经 input_ref 字段提交（Atlas-02 §6）
+      if (!evidence.trim()) {
+        setLocalError('回复内容不能为空');
+        return;
+      }
+      body.input_ref = evidence;
+    }
+    command.mutate({ ...body, version });
   }
 
   const errorMessage =
-    command.isError && command.error instanceof ApiClientError && command.error.code === 'VERSION_CONFLICT'
+    localError ??
+    (command.isError && command.error instanceof ApiClientError && command.error.code === 'VERSION_CONFLICT'
       ? null
       : command.isError
         ? command.error instanceof Error
           ? command.error.message
           : '命令失败'
-        : null;
+        : null);
+
+  const availableActions = snapshot?.available_actions ?? [];
 
   return (
     <div>
@@ -79,7 +131,7 @@ export function TaskDetailPage() {
             </p>
             <p style={{ overflowWrap: 'anywhere' }}>{snapshot.goal}</p>
             <div className="actions">
-              {(snapshot.available_actions ?? []).map((action) => (
+              {availableActions.map((action) => (
                 <button
                   key={action}
                   type="button"
@@ -91,16 +143,33 @@ export function TaskDetailPage() {
                 </button>
               ))}
             </div>
-            {(snapshot.available_actions ?? []).includes('reconcile') ||
-            (snapshot.available_actions ?? []).includes('reply') ? (
+            {availableActions.includes('reconcile') || availableActions.includes('reply') ? (
               <div className="row" style={{ marginTop: 12 }}>
-                <label htmlFor="evidence">核查证据 / 回复内容</label>
-                <textarea
-                  id="evidence"
-                  value={evidence}
-                  onChange={(e) => setEvidence(e.target.value)}
-                  rows={2}
-                />
+                {availableActions.includes('reconcile') ? (
+                  <label htmlFor="resolution">
+                    核查结论
+                    <select
+                      id="resolution"
+                      value={resolution}
+                      onChange={(e) => setResolution(e.target.value as '' | ReconcileResolution)}
+                      style={{ marginLeft: 8 }}
+                    >
+                      <option value="">请选择…</option>
+                      <option value="succeeded">下游已成功（恢复任务）</option>
+                      <option value="not_executed">确认未执行（取消任务）</option>
+                    </select>
+                  </label>
+                ) : null}
+                <label htmlFor="evidence" style={{ display: 'block', marginTop: 8 }}>
+                  {availableActions.includes('reconcile') ? '核查证据' : '回复内容'}（必填）
+                  <textarea
+                    id="evidence"
+                    value={evidence}
+                    onChange={(e) => setEvidence(e.target.value)}
+                    rows={2}
+                    style={{ display: 'block', width: '100%' }}
+                  />
+                </label>
               </div>
             ) : null}
             {errorMessage ? (

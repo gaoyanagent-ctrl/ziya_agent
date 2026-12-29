@@ -759,6 +759,11 @@ export interface components {
              * @default
              */
             evidence: string;
+            /**
+             * Input Ref
+             * @default
+             */
+            input_ref: string;
             /** Resolution */
             resolution?: ("succeeded" | "not_executed") | null;
         };
