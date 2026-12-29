@@ -1,8 +1,8 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** W00–W17 全部完成；W18 调研子图分派已交付（图编排第二批，
-2026-12-29）。生产切换与 E01–E06 用户验收待用户授权。
+**当前阶段** W00–W18 全部完成；W19 多轮对话（记忆与流式）已交付
+（图编排第三批，2026-12-29）。生产切换与 E01–E06 用户验收待用户授权。
 
 ## 阶段状态
 
@@ -38,6 +38,7 @@
 | W16 | 模型配置（M04 扩展） | W04 | ✅ 完成 | 验收记录 docs/acceptance/W16-AT16.md；ADR-0016；供应商管理 + 用途路由 + 路由日志 + ModelsPage 真实接入；worker 运行时消费待图编排批次（#31） |
 | W17 | 对话真实执行（图编排第一批） | W03、W04、W16 | ✅ 完成 | 验收记录 docs/acceptance/W17-AT17.md；ADR-0017；w17-chat 对话图 + kind 分派 + Worker 常驻 + SSE step 修复；多轮/流式待 #32，其余 kind 分派待图编排后续批次 |
 | W18 | 调研子图分派（图编排第二批） | W08、W17 | ✅ 完成 | 验收记录 docs/acceptance/W18-AT18.md；ADR-0018；research → w08-research 分派 + 搜索诚实失败策略（#7）+ 报告摘要 step 回写；learn/build/knowledge 分派待后续批次 |
+| W19 | 多轮对话（图编排第三批） | W17、W04 | ✅ 完成 | 验收记录 docs/acceptance/W19-AT19.md；ADR-0019；w19-chat 对话图（检查点记忆 + 流式 delta）+ conversation_id 会话 API + 对话页升级；会话列表/逐 token 渲染待 #34 |
 
 ## W00 阶段报告（2026-12-27）
 
@@ -517,8 +518,34 @@ _research_summary 经 step 事件回写；crash 分支 traceback 日志；单元
 contract-check / ruff / mypy 全绿；make ci 全序列通过；证据
 docs/acceptance/evidence/2026-12-29-W18-regression.log。
 
+## W19 阶段报告（2026-12-29）
+
+**需求来源**：issue #32（多轮记忆与流式输出）；W18 交付后用户指示「继续」。
+
+**交付物**：w19-chat 多轮对话图（history 状态 + stream 优先/诚实回退），
+Worker 会话线程（thread_id=对话根 id，epoch 区分新一轮与同轮恢复），
+conversation_id → parent_id 映射与校验（PARENT_NOT_FOUND/PARENT_INVALID，
+安全补强），GET /tasks/{id}/conversation 会话查询端点，ChatPage 会话页升级
+（会话区/跟进/SSE 增量）+ TaskDetailPage delta 渲染，单元 5 项 + 集成 4 项 +
+web 3 项，验收记录 W19-AT19.md，ADR-0019。
+
+**结论**：
+1. 对话跟进真实携带记忆：第二轮模型请求 recent 段含第一轮完整问答
+   （历史经检查点持久化，不新建表、不落盘原文）。
+2. 流式输出：delta 经 step 事件增量推送，对话页/任务详情实时呈现；网关无
+   流式能力时诚实回退 generate。
+3. 安全纪律不降级：conversation_id 校验（存在/同属主/chat）；异常细节不入
+   事件；隐私映射从严不变；w17-chat 旧运行兼容（AT17 回归全过）。
+4. 诚实标记：会话列表/逐 token 渲染未落地（#34）；真实 Spark 流式经部署
+   冒烟单独记录（费用门控）。
+
+**回归**：单元 474（+5）/ 集成 141（+4）/ web 58（+3）/ tsc / vite build /
+contract-check / ruff / mypy 全绿；make ci 全序列通过；证据
+docs/acceptance/evidence/2026-12-29-W19-regression.log。
+
 ## 更新日志
 
+- 2026-12-29 W19 多轮对话交付：w19-chat 对话图（检查点记忆 + 流式 delta）+ conversation_id 会话 API + 对话页升级（ADR-0019；AT19 验收通过）
 - 2026-12-29 W18 调研子图分派交付：research → w08-research + 搜索诚实失败策略 + 报告摘要 step 回写（ADR-0018；AT18 验收通过）
 - 2026-12-28 W17 对话真实执行与 Worker 常驻交付：w17-chat 对话图 + kind 分派 + SSE step 修复（ADR-0017；AT17 验收通过；部署冒烟另行记录）
 - 2026-12-28 W16 模型配置功能交付：供应商管理 + 用途路由 + 路由日志 + ModelsPage 真实接入（ADR-0016；AT16 验收通过）
