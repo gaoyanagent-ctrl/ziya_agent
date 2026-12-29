@@ -1,15 +1,24 @@
-/* 对话页（W12 §M12 / W17 升级）：RHF + Zod 校验的任务发起器；提交即创建任务并跳转详情。
- * W17：kind=chat 已由 Worker 真实执行（对话图 → 模型网关），回答在任务详情
- * 事件流中实时呈现；诚实标记：当前为单轮问答，多轮记忆与流式输出待后续批次
- * （issues.md #32），不做虚假的聊天回显。 */
+/* 对话页（W12 §M12 / W17 单轮 / W19 多轮对话）：
+ * - W19 会话区：用户/助手消息对实时呈现；跟进消息以 conversation_id 指向根任务，
+ *   对话历史经 Worker 检查点真实持久化（模型上下文 recent 段携带历史），不做虚假回显；
+ * - 流式：活动任务订阅 SSE step 事件（delta 增量拼接），完成后呈现完整回答；
+ * - 发起器保留 W12 字段（kind/privacy/项目/附件）；kind=chat 且处于会话中时自动跟进。
+ */
 
-import { useState, type ChangeEvent } from 'react';
+import { useMemo, useState, type ChangeEvent } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { z } from 'zod';
 import { uploadFile } from '../api/client';
-import { useCreateTask, useHealth, useProjects } from '../api/hooks';
+import {
+  useConversation,
+  useCreateTask,
+  useHealth,
+  useProjects,
+  useTaskEvents,
+  type ConversationMessage,
+} from '../api/hooks';
 import { StatusBadge } from '../components/StatusBadge';
 
 const composerSchema = z.object({
@@ -20,8 +29,18 @@ const composerSchema = z.object({
 });
 type ComposerForm = z.infer<typeof composerSchema>;
 
+function assistantNote(status: string): string {
+  if (status === 'QUEUED') return '排队中…';
+  if (status === 'RUNNING') return '生成中…';
+  if (status === 'FAILED') return '生成失败，可在任务详情查看原因';
+  return '本轮无回答';
+}
+
 export function ChatPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const conversationId = searchParams.get('c');
+  const conversation = useConversation(conversationId ?? undefined);
   const createTask = useCreateTask();
   const projects = useProjects();
   const health = useHealth();
@@ -37,6 +56,27 @@ export function ChatPage() {
     resolver: zodResolver(composerSchema),
     defaultValues: { goal: '', kind: 'chat', privacy: 'private', project_id: '' },
   });
+
+  const messages = conversation.data?.messages ?? [];
+  // 活动任务：最后一条未终态的用户消息（SSE 订阅其 step 事件做流式呈现）
+  const activeTaskId = useMemo(() => {
+    const users = messages.filter((m) => m.role === 'user');
+    const last = users[users.length - 1];
+    return last && (last.status === 'QUEUED' || last.status === 'RUNNING')
+      ? last.task_id
+      : undefined;
+  }, [messages]);
+  const live = useTaskEvents(activeTaskId);
+  const liveText = useMemo(() => {
+    const finals = live.events.filter(
+      (e) => e.event === 'step' && typeof e.data['answer'] === 'string',
+    );
+    if (finals.length > 0) return String(finals[finals.length - 1].data['answer']);
+    return live.events
+      .filter((e) => e.event === 'step' && typeof e.data['delta'] === 'string')
+      .map((e) => String(e.data['delta']))
+      .join('');
+  }, [live.events]);
 
   async function onPickFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -61,26 +101,112 @@ export function ChatPage() {
       privacy: values.privacy,
     };
     if (values.project_id) body['project_id'] = values.project_id;
+    // W19：对话跟进——处于会话中且本轮为 chat 时，以 conversation_id 挂到根任务
+    if (values.kind === 'chat' && conversationId) body['conversation_id'] = conversationId;
     createTask.mutate(body as never, {
-      onSuccess: (task) => navigate('/tasks/' + task.id),
+      onSuccess: (task) => {
+        if (values.kind === 'chat') {
+          // 留在对话页：会话区 + SSE 实时呈现回答
+          if (!conversationId) setSearchParams({ c: task.id });
+          void conversation.refetch();
+        } else {
+          navigate('/tasks/' + task.id);
+        }
+      },
     });
+  }
+
+  function startNewConversation() {
+    // 清空 URL 参数即离开当前会话（useConversation 随之禁用）
+    setSearchParams({});
   }
 
   const spark = health.data?.integrations.spark;
 
+  function renderAssistant(msg: ConversationMessage) {
+    if (msg.task_id === activeTaskId) {
+      const text = liveText;
+      if (text) {
+        return (
+          <div className="answer" style={{ whiteSpace: 'pre-wrap' }}>
+            {text}
+            <span className="muted"> ▍</span>
+          </div>
+        );
+      }
+      return <p className="muted">{assistantNote(msg.status)}</p>;
+    }
+    if (typeof msg.content === 'string' && msg.content) {
+      return (
+        <div className="answer" style={{ whiteSpace: 'pre-wrap' }}>
+          {msg.content}
+        </div>
+      );
+    }
+    return <p className="muted">{assistantNote(msg.status)}</p>;
+  }
+
   return (
     <div>
       <div className="panel">
-        <h2>发起任务</h2>
+        <h2>
+          对话{' '}
+          {conversationId ? (
+            <button type="button" onClick={startNewConversation}>
+              新对话
+            </button>
+          ) : null}
+        </h2>
         <p className="muted model-status">
           模型服务：
           {health.isLoading ? ' 检查中…' : spark === undefined ? ' 状态未知' : spark ? ' 在线' : ' 离线'}
-          ・诚实说明：对话由后台 Worker 真实执行（W17 已接入模型网关，单轮问答）；多轮记忆与流式输出待后续批次。
+          ・诚实说明：对话由后台 Worker 真实执行；W19 多轮对话已接入（历史经检查点
+          真实持久化，模型上下文携带近期对话）；流式输出经 SSE 增量呈现。
         </p>
+        {conversationId ? (
+          <div className="events" style={{ marginBottom: 12 }}>
+            {messages.length === 0 ? (
+              <p className="muted">加载会话中…</p>
+            ) : (
+              messages.map((msg, index) =>
+                msg.role === 'user' ? (
+                  <div key={msg.task_id + '-u' + index} className="row">
+                    <div
+                      style={{
+                        maxWidth: '80%',
+                        border: '1px solid var(--border, #ccc)',
+                        borderRadius: 8,
+                        padding: 8,
+                      }}
+                    >
+                      <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
+                      <Link className="muted" to={'/tasks/' + msg.task_id}>
+                        任务详情
+                      </Link>
+                    </div>
+                  </div>
+                ) : (
+                  <div key={msg.task_id + '-a' + index} className="row" style={{ marginTop: 8 }}>
+                    <div style={{ maxWidth: '80%' }}>
+                      <strong className="muted">ziya</strong>{' '}
+                      <StatusBadge status={msg.status} />
+                      {renderAssistant(msg)}
+                    </div>
+                  </div>
+                ),
+              )
+            )}
+          </div>
+        ) : null}
         <form onSubmit={handleSubmit(onSubmit)} noValidate>
           <div className="row">
-            <label htmlFor="chat-goal">目标</label>
-            <textarea id="chat-goal" rows={3} placeholder="例如：帮我整理今天的新闻早报" {...register('goal')} />
+            <label htmlFor="chat-goal">{conversationId ? '跟进消息' : '目标'}</label>
+            <textarea
+              id="chat-goal"
+              rows={3}
+              placeholder={conversationId ? '继续追问…' : '例如：帮我整理今天的新闻早报'}
+              {...register('goal')}
+            />
             {errors.goal ? (
               <p className="error" role="alert">{errors.goal.message}</p>
             ) : null}
@@ -138,16 +264,9 @@ export function ChatPage() {
             </p>
           ) : null}
           <button type="submit" disabled={createTask.isPending || uploading}>
-            {createTask.isPending ? '提交中…' : '提交任务'}
+            {createTask.isPending ? '提交中…' : conversationId ? '发送' : '提交任务'}
           </button>
         </form>
-      </div>
-      <div className="panel">
-        <h2>说明</h2>
-        <p className="muted">
-          任务创建后进入队列，可在任务详情页通过事件流查看进度。
-          <StatusBadge status="QUEUED" />
-        </p>
       </div>
     </div>
   );

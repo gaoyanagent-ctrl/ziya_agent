@@ -498,6 +498,27 @@ export const handlers = [
     return HttpResponse.json({ ...taskFixture, status: "QUEUED" }, { status: 202 });
   }),
   http.get("/api/v1/tasks/:taskId", () => HttpResponse.json(taskFixture)),
+  http.get("/api/v1/tasks/:taskId/conversation", () =>
+    HttpResponse.json({
+      conversation_id: "11111111-1111-4111-8111-111111111111",
+      messages: [
+        {
+          role: "user",
+          task_id: "11111111-1111-4111-8111-111111111111",
+          content: "你好，介绍一下你自己",
+          status: "SUCCEEDED",
+          created_at: "2026-12-29T00:00:00+00:00",
+        },
+        {
+          role: "assistant",
+          task_id: "11111111-1111-4111-8111-111111111111",
+          content: "你好，我是 ziya。",
+          status: "SUCCEEDED",
+          created_at: "2026-12-29T00:00:05+00:00",
+        },
+      ],
+    }),
+  ),
   http.post("/api/v1/tasks/:taskId/commands", async ({ request }) => {
     if (!request.headers.get("If-Match")) {
       return HttpResponse.json(
