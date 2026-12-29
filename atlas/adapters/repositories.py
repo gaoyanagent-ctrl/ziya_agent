@@ -395,6 +395,15 @@ class SqlTaskRepository:
             next_cursor = (last.created_at, str(last.id))
         return [self._to_record(r) for r in rows], next_cursor
 
+    async def list_children(self, parent_id: str) -> list[TaskRecord]:
+        """W19 会话用：直接子任务（创建时间升序）。"""
+        stmt = (
+            select(TaskRow)
+            .where(TaskRow.parent_id == uuid.UUID(parent_id))
+            .order_by(TaskRow.created_at.asc(), TaskRow.id.asc())
+        )
+        return [self._to_record(r) for r in self._db.scalars(stmt)]
+
     async def list_queued(self, limit: int) -> list[TaskRecord]:
         # 模拟 Worker / W03 调度入口；真实租约领取在 W03 用 FOR UPDATE SKIP LOCKED
         stmt = (

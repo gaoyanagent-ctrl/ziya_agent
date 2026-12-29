@@ -155,6 +155,62 @@ class TaskService:
         """供 Worker 调度（W02 模拟；W03 改为 FOR UPDATE SKIP LOCKED 租约领取）。"""
         return await self._tasks.list_queued(limit)
 
+    async def get_conversation(self, owner_id: str, task_id: str) -> dict:
+        """W19 会话谱系查询：任务 → 根任务 → 按创建时间排序的用户/助手消息对。
+
+        助手回答取 step 事件（chat-answer 且含 answer 字段）的最后一条；
+        未生成（QUEUED/RUNNING）时 content 为 null，前端按任务状态呈现。
+        """
+        task = await self.get_record(owner_id, task_id)  # 归属校验 + last_seq
+        root = task
+        while root.parent_id:
+            parent = await self._tasks.get_for_owner(root.parent_id, owner_id)
+            if parent is None:  # 防御：父链断裂停在当前可见根
+                break
+            root = parent
+        lineage = [root]
+        frontier = [root]
+        while frontier:
+            children: list[TaskRecord] = []
+            for item in frontier:
+                children.extend(await self._tasks.list_children(item.id))
+            lineage.extend(children)
+            frontier = children
+        lineage.sort(key=lambda t: (t.created_at, t.id))
+        messages: list[dict] = []
+        for item in lineage:
+            messages.append(
+                {
+                    "role": "user",
+                    "task_id": item.id,
+                    "content": item.goal,
+                    "status": item.status.value,
+                    "created_at": item.created_at.isoformat(),
+                }
+            )
+            messages.append(
+                {
+                    "role": "assistant",
+                    "task_id": item.id,
+                    "content": await self._assistant_answer(item.id),
+                    "status": item.status.value,
+                    "created_at": item.updated_at.isoformat(),
+                }
+            )
+        return {"conversation_id": root.id, "messages": messages}
+
+    async def _assistant_answer(self, task_id: str) -> str | None:
+        answer: str | None = None
+        for event in await self._events.list_after(task_id, 0, limit=500):
+            payload = event.payload
+            if (
+                isinstance(payload, dict)
+                and payload.get("step_id") == "chat-answer"
+                and isinstance(payload.get("answer"), str)
+            ):
+                answer = payload["answer"]  # 取最后一条最终事件
+        return answer
+
     def snapshot(self, task: TaskRecord) -> dict:
         return {
             "id": task.id,
@@ -195,6 +251,20 @@ class TaskService:
             project = await self._projects.ensure_default(owner_id)
             project_id = project.id
 
+        # W19：对话跟进——conversation_id（W02 契约预留字段）或 parent_id → 父链接；
+        # 校验：必须存在、同属主、且为 chat 任务
+        parent_id = body.get("parent_id") or body.get("conversation_id")
+        if parent_id:
+            parent = await self._tasks.get_for_owner(str(parent_id), owner_id)
+            if parent is None:
+                raise TaskError("PARENT_NOT_FOUND", "父任务不存在或不可见", status=404)
+            if parent.kind != "chat":
+                raise TaskError(
+                    "PARENT_INVALID",
+                    "parent_id 只能指向 chat 任务（对话跟进）",
+                    status=400,
+                )
+
         digest = request_hash(body)
         existing = await self._idempotency.get(owner_id, ROUTE_CREATE_TASK, idempotency_key)
         if existing is not None:
@@ -215,7 +285,7 @@ class TaskService:
             privacy=body.get("privacy", "private"),
             priority=int(body.get("priority", 0)),
             available_at=now,
-            parent_id=body.get("parent_id"),
+            parent_id=parent_id,
             created_at=now,
             updated_at=now,
         )

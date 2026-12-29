@@ -47,6 +47,39 @@ export function useCreateTask() {
   });
 }
 
+/** W19 会话消息对（用户=任务目标；助手=step 事件最终回答，未生成为 null）。 */
+export interface ConversationMessage {
+  role: "user" | "assistant";
+  task_id: string;
+  content: string | null;
+  status: string;
+  created_at: string;
+}
+
+export interface Conversation {
+  conversation_id: string;
+  messages: ConversationMessage[];
+}
+
+/** W19 对话谱系查询：有活动任务（QUEUED/RUNNING）时 2.5s 轮询刷新。 */
+export function useConversation(taskId: string | undefined) {
+  return useQuery({
+    queryKey: ["conversation", taskId],
+    queryFn: () =>
+      apiRequest<Conversation>(
+        "/api/v1/tasks/" + encodeURIComponent(taskId as string) + "/conversation",
+      ),
+    enabled: !!taskId,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      const active = data?.messages.some(
+        (m) => m.status === "QUEUED" || m.status === "RUNNING",
+      );
+      return active ? 2500 : false;
+    },
+  });
+}
+
 export function useTaskCommand(taskId: string) {
   const queryClient = useQueryClient();
   return useMutation({

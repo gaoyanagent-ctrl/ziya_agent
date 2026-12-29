@@ -162,6 +162,19 @@ async def get_task(
     return scope.tasks.snapshot(task)
 
 
+@router.get("/{task_id}/conversation")
+async def get_conversation(
+    task_id: UUID,
+    record: SessionRecord = Depends(current_session),
+    scope: RequestScope = Depends(get_scope),
+) -> dict:
+    """W19：对话谱系查询（用户/助手消息对，按创建时间排序）。"""
+    try:
+        return await scope.tasks.get_conversation(record.user_id, str(task_id))
+    except TaskError as exc:
+        raise _map_task_error(exc) from exc
+
+
 @router.post("/{task_id}/commands", status_code=202)
 async def apply_command(
     task_id: UUID,

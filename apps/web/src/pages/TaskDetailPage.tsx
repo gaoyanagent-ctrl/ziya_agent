@@ -133,6 +133,11 @@ export function TaskDetailPage() {
                   {event.data['answer']}
                 </div>
               ) : null}
+              {typeof event.data['delta'] === 'string' ? (
+                <div className="muted" style={{ marginTop: 4, whiteSpace: 'pre-wrap' }}>
+                  {event.data['delta']}
+                </div>
+              ) : null}
             </li>
           ))}
           {events.length === 0 ? <li className="muted">暂无事件</li> : null}

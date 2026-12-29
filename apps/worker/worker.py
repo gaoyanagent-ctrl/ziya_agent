@@ -64,7 +64,7 @@ from atlas.domain.policy import (
 )
 from atlas.domain.task import TaskStatus
 from atlas.graphs import registry
-from atlas.graphs.chat import CHAT_GRAPH_VERSION
+from atlas.graphs.chat import CHAT_GRAPH_VERSION, W19_CHAT_GRAPH_VERSION
 from atlas.graphs.chat import register_default as register_chat_default
 from atlas.graphs.checkpoints import make_checkpointer
 from atlas.graphs.graph import register_default
@@ -260,7 +260,8 @@ class AtlasWorker:
                 lease_seconds=self._config.lease_seconds,
                 graph_version=GRAPH_VERSION,
                 kind_graph_versions={
-                    "chat": CHAT_GRAPH_VERSION,
+                    # W19：chat → w19-chat 多轮对话图（w17-chat 保留供旧运行恢复）
+                    "chat": W19_CHAT_GRAPH_VERSION,
                     "research": RESEARCH_GRAPH_VERSION,
                 },
             )
@@ -450,7 +451,7 @@ class AtlasWorker:
             execute_approved=execute_approved,
         )
 
-        if claim.run.graph_version == CHAT_GRAPH_VERSION:
+        if claim.run.graph_version in (CHAT_GRAPH_VERSION, W19_CHAT_GRAPH_VERSION):
             chat_gateway, chat_allowed = await self._assemble_chat_gateway(
                 db, str(claim.task.owner_id)
             )
@@ -481,13 +482,37 @@ class AtlasWorker:
                 graph_version=claim.run.graph_version,
                 limits=self._limits,
             )
-        config = _thread_config(claim.run.id)
+        if claim.run.graph_version == W19_CHAT_GRAPH_VERSION:
+            # W19：会话线程——thread_id = 对话根 id（parent_id 指向根，否则本任务即根）；
+            # 同一对话的后续轮次共享检查点线程，历史自然持久
+            config = _thread_config(claim.task.parent_id or claim.task.id)
+        else:
+            config = _thread_config(claim.run.id)
         config["recursion_limit"] = 4 * self._limits.max_tool_steps + 40
 
         heartbeat_task = asyncio.create_task(self._heartbeat_loop(claim, heavy_held))
         try:
             state_snapshot = await graph.aget_state(config)
-            if not state_snapshot.values:
+            if claim.run.graph_version == W19_CHAT_GRAPH_VERSION and claim.run.epoch == 1:
+                # W19 新一轮：历史 = 检查点历史 + 本轮用户消息
+                values = state_snapshot.values or {}
+                history = [dict(item) for item in (values.get("history") or [])]
+                history.append({"role": "user", "content": claim.task.goal})
+                initial = {
+                    "task_id": claim.task.id,
+                    "run_id": claim.run.id,
+                    "graph_version": claim.run.graph_version,
+                    "owner_id": claim.task.owner_id,
+                    "kind": claim.task.kind,
+                    "goal": claim.task.goal,
+                    "privacy": claim.task.privacy,
+                    "history": history,
+                    "turn": int(values.get("turn") or 0),
+                    "errors": [],
+                    "deadline": time.time() + self._limits.max_active_seconds,
+                }
+                final = await graph.ainvoke(initial, config)
+            elif not state_snapshot.values:
                 if claim.run.graph_version == RESEARCH_GRAPH_VERSION:
                     initial = {
                         "query": claim.task.goal,

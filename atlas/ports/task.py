@@ -113,6 +113,10 @@ class TaskRepository(Protocol):
         """W11 通知同步用：按状态集合扫描任务（不限 owner），供任务事件 → 站内消息。"""
         ...
 
+    async def list_children(self, parent_id: str) -> list[TaskRecord]:
+        """W19 会话用：直接子任务（创建时间升序），供对话谱系查询。"""
+        ...
+
     async def count_for_project(self, project_id: str) -> int: ...
 
     async def lock_by_id(self, task_id: str) -> TaskRecord | None:
