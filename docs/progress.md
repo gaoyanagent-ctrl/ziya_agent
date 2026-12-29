@@ -2,7 +2,8 @@
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
 **当前阶段** W00–W18 全部完成；W19 多轮对话（记忆与流式）已交付
-（图编排第三批，2026-12-29）。生产切换与 E01–E06 用户验收待用户授权。
+（图编排第三批，2026-12-29）；W20 开发审查第一批修复已交付
+（A01/A02/A03/A06/A09，2026-12-29）。生产切换与 E01–E06 用户验收待用户授权。
 
 ## 阶段状态
 
@@ -39,6 +40,7 @@
 | W17 | 对话真实执行（图编排第一批） | W03、W04、W16 | ✅ 完成 | 验收记录 docs/acceptance/W17-AT17.md；ADR-0017；w17-chat 对话图 + kind 分派 + Worker 常驻 + SSE step 修复；多轮/流式待 #32，其余 kind 分派待图编排后续批次 |
 | W18 | 调研子图分派（图编排第二批） | W08、W17 | ✅ 完成 | 验收记录 docs/acceptance/W18-AT18.md；ADR-0018；research → w08-research 分派 + 搜索诚实失败策略（#7）+ 报告摘要 step 回写；learn/build/knowledge 分派待后续批次 |
 | W19 | 多轮对话（图编排第三批） | W17、W04 | ✅ 完成 | 验收记录 docs/acceptance/W19-AT19.md；ADR-0019；w19-chat 对话图（检查点记忆 + 流式 delta）+ conversation_id 会话 API + 对话页升级；会话列表/逐 token 渲染待 #34 |
+| W20 | 开发审查修复（第一批） | 审查 2026-12-29 | ✅ 第一批交付 | 交接文档《Ziya-开发完成情况审查与修复交接-2026-12-29》§6；提交 cd7b82f；A01/A02/A03/A06/A09 已修复并回归（AT20 集成 10 项）；A04/A05/A07/A08/A10/A11 待后续工单与授权（#35） |
 
 ## W00 阶段报告（2026-12-27）
 
@@ -543,8 +545,37 @@ web 3 项，验收记录 W19-AT19.md，ADR-0019。
 contract-check / ruff / mypy 全绿；make ci 全序列通过；证据
 docs/acceptance/evidence/2026-12-29-W19-regression.log。
 
+## W20 阶段报告（2026-12-29）
+
+**需求来源**：《Ziya-开发完成情况审查与修复交接-2026-12-29》修复清单；用户指示
+「阅读文档完善和修复系统问题」。
+
+**交付物**：A01 核查约束（显式结论 succeeded/not_executed + 有效证据，占位文本
+422 拒绝且不改状态；UNKNOWN 账本同步 CONFIRMED/NOT_SENT；审计 task.reconcile；
+证据只存 SHA-256 受控摘要）；A02 回复输入（契约新增 input_ref，Atlas-02 §6；
+tasks.pending_input 暂存；Worker 恢复分支消费一次后清空；前端移除强制转换）；
+A03 模拟门禁（生产路径默认禁用 fake.* 兜底，能力缺失诚实失败 CAPABILITY_UNAVAILABLE；
+测试模式 --allow-simulated 显式开启并标识 simulated=True）；A06 dev-services.sh
+纳入 Scheduler 启停/状态；A09 迁移 0012（operations.approval_id 唯一索引 +
+存量冲突检查）。新增 AT20 集成 10 项；状态机与 AT05 用例适配新契约。
+
+**结论**：
+1. 命令路径全部受契约约束：缺结论/占位证据/空回复 → 422 不改状态；重放与
+   过期版本 → 409；核查结论同步操作账本并留审计痕迹。
+2. 模拟结果不再与真实交付混淆：生产路径能力缺失诚实失败；测试模式清晰标识。
+3. 开发部署与代码一致：atlas 库迁移至 0012，API/Worker/Scheduler 经
+   dev-services.sh 重启（Scheduler 15s 扫描正常），livez/readyz 与 OpenAPI 契约
+   冒烟通过（运行实例 CommandRequest 含 input_ref）。
+4. 诚实标记：WAITING_INPUT 端到端暂不可达（learn 图未被 Worker 分派，#29）；
+   A09 角色分离未核验、表命名差异仅记录；A04/A05/A07/A08/A10/A11 未实施
+   （待授权/后续工单，#35）。
+
+**回归**：单元 474（1 跳过）/ 集成 151（+10，1 跳过）/ web 58 / tsc /
+vite build / contract-check / ruff / mypy 全绿；开发环境重启冒烟通过。
+
 ## 更新日志
 
+- 2026-12-29 W20 开发审查第一批修复交付：A01 核查约束 / A02 回复输入 / A03 模拟门禁 / A06 调度进程 / A09 唯一索引（提交 cd7b82f；AT20 集成 10 项；issue #35）
 - 2026-12-29 W19 多轮对话交付：w19-chat 对话图（检查点记忆 + 流式 delta）+ conversation_id 会话 API + 对话页升级（ADR-0019；AT19 验收通过）
 - 2026-12-29 W18 调研子图分派交付：research → w08-research + 搜索诚实失败策略 + 报告摘要 step 回写（ADR-0018；AT18 验收通过）
 - 2026-12-28 W17 对话真实执行与 Worker 常驻交付：w17-chat 对话图 + kind 分派 + SSE step 修复（ADR-0017；AT17 验收通过；部署冒烟另行记录）

@@ -47,6 +47,7 @@
 | 33 | P3 | W18 诚实标记：learn/build/knowledge 的 kind 分派未接（仍走 w03-1 假工具主图，#29/#23/#24 同批）；真实搜索 API 未授权（#7），录制夹具为模拟先行（UnavailableSearchSource 诚实失败 + research_recordings_path 配置）；真实浏览器未落地（#26）；前端无调研专属页面（报告摘要经任务详情 step 事件呈现）；Worker 内真实外网抓取待部署冒烟 | W18 2026-12-29 | ADR-0018 后果节与验收记录 W18-AT18.md 诚实标记汇总；各联动项落地后复测 | 待后续工单（图编排/搜索授权） |
 
 | 34 | P3 | W19 诚实标记：对话页流式为 delta 拼接 + 轮询兜底（活动任务 SSE），逐 token 节流渲染未做；会话列表/历史侧栏未落地（经 URL ?c= 打开指定会话）；会话谱系查询按树处理但前端维持单链（多分支会话语义未定义）；learn/build/knowledge 分派仍未接（#29/#23/#24/#33 同批）；真实 Spark 流式调用待部署冒烟（费用门控） | W19 2026-12-29 | ADR-0019 后果节与验收记录 W19-AT19.md 诚实标记汇总；各联动项落地后复测 | 待后续工单（会话列表/真实冒烟/图编排） |
+| 35 | P1 | 开发审查（2026-12-29）修复清单 A01～A11：A01 核查可缺证据恢复任务、A02 续答请求被契约拒绝、A03 模拟任务可显示成功、A06 部署无调度进程（P1）；A09 数据约束不足（P2）等 | 审查 2026-12-29（交接文档） | 第一批修复已交付（提交 cd7b82f，W20）：A01 核查必须显式结论+有效证据（占位文本 422 拒绝）、UNKNOWN 账本同步与审计、证据受控摘要；A02 命令契约增 input_ref、回复持久化 pending_input 由 Worker 消费一次；A03 模拟工具生产路径默认禁用、能力缺失诚实失败 CAPABILITY_UNAVAILABLE、测试模式标识 simulated；A06 dev-services.sh 纳入 Scheduler 启停；A09 operations.approval_id 唯一索引（迁移 0012，存量冲突检查）。回归：单元 474+1 跳过 / 集成 151+1 跳过（新增 AT20 10 项）/ web 58 / tsc / vite build / contract-check / ruff / mypy 全绿；开发库已迁移、服务已重启冒烟 | 部分处置：A01/A02/A03/A06/A09 已复核；A04/A05/A07/A08/A10/A11 待后续工单与授权；A09 角色分离待核验，表命名差异（conversations/messages/model_calls、resource_slots）仅记录 |
 
 ## 处置规则
 
