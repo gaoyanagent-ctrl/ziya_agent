@@ -16,9 +16,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import logging
 import os
 import socket
 import time
+import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -68,6 +70,7 @@ from atlas.graphs.checkpoints import make_checkpointer
 from atlas.graphs.graph import register_default
 from atlas.graphs.limits import DEFAULT_LIMITS, Limits
 from atlas.graphs.planning import derive_plan
+from atlas.graphs.research import RESEARCH_GRAPH_VERSION, build_research_graph
 from atlas.graphs.runtime import (
     CONTROL_CANCEL,
     CONTROL_CANCEL_UNKNOWN,
@@ -84,12 +87,16 @@ from atlas.ports.execution import LeaseClaim
 register_default()
 register_chat_default()
 
+logger = logging.getLogger("atlas.worker")
+
 #: W03 假工具提案版本（真实工具版本治理随 W07）
 FAKE_TOOL_VERSION = "w03-fake-1"
 
 
 #: chat 网关装配工厂：(db 会话, owner_id) → ModelGateway | None（W17；测试注入替身）
 ChatGatewayFactory = Callable[[Session, str], Awaitable[Any]]
+#: 调研服务装配工厂：(db 会话) → ResearchService（W18；测试注入替身）
+ResearchServiceFactory = Callable[[Session], Awaitable[Any]]
 
 
 @dataclass
@@ -118,11 +125,15 @@ class AtlasWorker:
         chat_gateway_factory: ChatGatewayFactory | None = None,
         providers_config: str = "deploy/model-providers.json",
         routing_log_path: str = "var/model-routing-log.jsonl",
+        research_service_factory: ResearchServiceFactory | None = None,
+        research_recordings_path: str = "",
     ):
         self._factory = factory
         self._chat_gateway_factory = chat_gateway_factory
         self._providers_config = providers_config
         self._routing_log_path = routing_log_path
+        self._research_service_factory = research_service_factory
+        self._research_recordings_path = research_recordings_path
         self._database_url = database_url
         self._clock = clock or SystemClock()
         self._config = config or WorkerConfig()
@@ -186,6 +197,40 @@ class AtlasWorker:
         )
         return gateway, frozenset(spec.domain for spec in usable)
 
+    async def _assemble_research_service(self, db: Session):
+        """W18：装配调研服务（搜索源 + 真实 HTTP 抓取 + 出口守卫）。
+
+        搜索源策略（诚实纪律，issue #7）：配置了录制夹具路径 →
+        RecordedSearchSource（simulated=True 如实标记）；未配置 →
+        UnavailableSearchSource（SEARCH_UNAVAILABLE 诚实失败，绝不以
+        模型常识冒充搜索结果）。抓取走真实 HTTP（DNS 出口守卫拦截
+        回环/内网/元数据）。测试经 research_service_factory 注入替身。
+        """
+        if self._research_service_factory is not None:
+            return await self._research_service_factory(db)
+        from atlas.adapters.research.http_fetch import HttpFetchAdapter
+        from atlas.adapters.research.resolver import SystemResolver
+        from atlas.adapters.research.search_simulator import (
+            RecordedSearchSource,
+            UnavailableSearchSource,
+        )
+        from atlas.application.research import ResearchService
+
+        search: Any
+        if self._research_recordings_path:
+            try:
+                search = RecordedSearchSource.from_file(self._research_recordings_path)
+            except (OSError, ValueError):
+                search = UnavailableSearchSource()
+        else:
+            search = UnavailableSearchSource()
+        return ResearchService(
+            search=search,
+            fetch=HttpFetchAdapter(resolver=SystemResolver()),
+            browser=None,
+            clock=self._clock,
+        )
+
     async def run_forever(self) -> int:
         processed = 0
         idle_deadline: float | None = None
@@ -214,7 +259,10 @@ class AtlasWorker:
                 self._config.worker_id,
                 lease_seconds=self._config.lease_seconds,
                 graph_version=GRAPH_VERSION,
-                kind_graph_versions={"chat": CHAT_GRAPH_VERSION},
+                kind_graph_versions={
+                    "chat": CHAT_GRAPH_VERSION,
+                    "research": RESEARCH_GRAPH_VERSION,
+                },
             )
         finally:
             db.close()
@@ -402,25 +450,37 @@ class AtlasWorker:
             execute_approved=execute_approved,
         )
 
-        chat_gateway, chat_allowed = await self._assemble_chat_gateway(db, str(claim.task.owner_id))
-        runtime.chat_gateway = chat_gateway
-        runtime.chat_allowed_targets = chat_allowed
-
-        builder_fn = registry.get_builder(claim.run.graph_version)
-        if builder_fn is None:
-            # 旧图兼容：未注册版本不做未受测迁移，诚实失败
-            await execution.complete(
-                claim, outcome=TaskStatus.FAILED, error_code="GRAPH_VERSION_UNSUPPORTED"
+        if claim.run.graph_version == CHAT_GRAPH_VERSION:
+            chat_gateway, chat_allowed = await self._assemble_chat_gateway(
+                db, str(claim.task.owner_id)
             )
-            return "failed:GRAPH_VERSION_UNSUPPORTED"
+            runtime.chat_gateway = chat_gateway
+            runtime.chat_allowed_targets = chat_allowed
+
         if self._checkpointer is None:
             self._checkpointer = await make_checkpointer(self._database_url)
-        graph = builder_fn(
-            runtime,
-            checkpointer=self._checkpointer,
-            graph_version=claim.run.graph_version,
-            limits=self._limits,
-        )
+        if claim.run.graph_version == RESEARCH_GRAPH_VERSION:
+            # W18：调研子图（服务注入式构建器，签名与主图不同）
+            service = await self._assemble_research_service(db)
+            graph = build_research_graph(
+                service,
+                checkpointer=self._checkpointer,
+                graph_version=claim.run.graph_version,
+            )
+        else:
+            builder_fn = registry.get_builder(claim.run.graph_version)
+            if builder_fn is None:
+                # 旧图兼容：未注册版本不做未受测迁移，诚实失败
+                await execution.complete(
+                    claim, outcome=TaskStatus.FAILED, error_code="GRAPH_VERSION_UNSUPPORTED"
+                )
+                return "failed:GRAPH_VERSION_UNSUPPORTED"
+            graph = builder_fn(
+                runtime,
+                checkpointer=self._checkpointer,
+                graph_version=claim.run.graph_version,
+                limits=self._limits,
+            )
         config = _thread_config(claim.run.id)
         config["recursion_limit"] = 4 * self._limits.max_tool_steps + 40
 
@@ -428,7 +488,13 @@ class AtlasWorker:
         try:
             state_snapshot = await graph.aget_state(config)
             if not state_snapshot.values:
-                if claim.run.graph_version == CHAT_GRAPH_VERSION:
+                if claim.run.graph_version == RESEARCH_GRAPH_VERSION:
+                    initial = {
+                        "query": claim.task.goal,
+                        "limit": 8,
+                        "errors": [],
+                    }
+                elif claim.run.graph_version == CHAT_GRAPH_VERSION:
                     initial = {
                         "task_id": claim.task.id,
                         "run_id": claim.run.id,
@@ -507,11 +573,31 @@ class AtlasWorker:
             return "lease_lost"
         except Exception:
             # 执行崩溃：不改任务状态；租约到期后由回收器按分支处置（§3.2 第 7 条）
+            logger.error("Worker 执行崩溃 run=%s\n%s", claim.run.id, traceback.format_exc())
             return "crash"
         finally:
             heartbeat_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await heartbeat_task
+
+        if claim.run.graph_version == RESEARCH_GRAPH_VERSION:
+            # W18：调研子图终态口径（ok / no_results / all_sources_failed /
+            # validation_failed / error）→ 任务终态；成功时报告摘要经 step 事件回写
+            research_outcome = str(final.get("outcome") or "")
+            if research_outcome == "ok":
+                await emit_step(
+                    {
+                        "step_id": "research-report",
+                        "answer": _research_summary(final),
+                        "simulated": bool(final.get("simulated")),
+                    }
+                )
+                await execution.complete(claim, outcome=TaskStatus.SUCCEEDED)
+                return "succeeded"
+            errors = final.get("errors") or []
+            code = str(errors[-1].get("code", "RESEARCH_FAILED")) if errors else "RESEARCH_FAILED"
+            await execution.complete(claim, outcome=TaskStatus.FAILED, error_code=code)
+            return "failed:" + code
 
         outcome = str(final.get("outcome") or "")
         if outcome == "succeeded":
@@ -625,6 +711,45 @@ def _result_interrupt_reasons(final: dict) -> set[str]:
     return reasons
 
 
+def _research_summary(final: dict) -> str:
+    """W18：调研报告 → 任务详情可读摘要（step 事件 answer 字段呈现）。"""
+    report = final.get("report") or {}
+    evidences = final.get("evidences") or []
+    url_by_id = {
+        str(item.get("evidence_id")): str(item.get("url", ""))
+        for item in evidences
+        if isinstance(item, dict)
+    }
+    lines = ["调研报告：" + str(report.get("query", ""))]
+    facts = report.get("facts") or []
+    if facts:
+        lines.append("【事实】")
+        for fact in facts:
+            if not isinstance(fact, dict):
+                continue
+            urls = [url_by_id.get(str(eid), "") for eid in fact.get("evidence_ids", [])]
+            urls = [u for u in urls if u]
+            suffix = ("（依据：" + "、".join(urls) + "）") if urls else ""
+            lines.append("- " + str(fact.get("value", "")) + suffix)
+    conflicts = report.get("conflicts") or []
+    if conflicts:
+        lines.append("【冲突（并列呈现，不自动裁决）】")
+        for conflict in conflicts:
+            if not isinstance(conflict, dict):
+                continue
+            values = "／".join(
+                str(v.get("value", "")) for v in conflict.get("values", []) if isinstance(v, dict)
+            )
+            lines.append("- " + str(conflict.get("claim_id", "")) + "：" + values)
+    gaps = report.get("gaps") or []
+    if gaps:
+        lines.append("【缺口】")
+        lines.extend("- " + str(gap) for gap in gaps)
+    if bool(final.get("simulated")):
+        lines.append("（诚实标记：搜索为录制夹具；抓取为真实 HTTP 管线）")
+    return "\n".join(lines)
+
+
 def _thread_config(run_id: str) -> RunnableConfig:
     return {"configurable": {"thread_id": run_id}}
 
@@ -641,6 +766,7 @@ def build_worker(
         config=config,
         providers_config=settings.model_providers_config,
         routing_log_path=settings.model_routing_log_path,
+        research_recordings_path=settings.research_recordings_path,
     )
     return worker
 

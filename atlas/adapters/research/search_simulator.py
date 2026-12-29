@@ -37,3 +37,22 @@ class RecordedSearchSource:
                 )
             )
         return results
+
+
+class UnavailableSearchSource:
+    """W18：搜索未授权时的诚实搜索源（issue #7）。
+
+    不以录制夹具或模型常识冒充真实搜索结果——如实报错，由调用方
+    （调研图/Worker）转为任务失败原因。
+    """
+
+    simulated = False
+
+    async def search(self, query: str, *, limit: int = 8) -> list[SearchResult]:
+        from atlas.domain.research import ResearchError
+
+        raise ResearchError(
+            "SEARCH_UNAVAILABLE",
+            "搜索 API 未授权（issue #7）；可配置录制夹具（research_recordings_path）模拟先行",
+            status=503,
+        )
