@@ -1,11 +1,14 @@
-"""对话图（W17）：kind=chat 单轮问答 → 真实模型网关（W04）。
+"""对话图（W17 单轮 / W19 多轮）：kind=chat 问答 → 真实模型网关（W04）。
 
 纪律：
 - 出站必经 ModelGateway（W04 冻结口径）：隐私过滤 + 策略评估 + 路由日志，
   本图不直接触网、不读密钥；
 - privacy=private 的任务映射 DataLevel.PERSONAL（云出口全断，从严）；
 - 回答经 emit_step 以 step 事件回写（SSE 实时推送给前端），图内不落盘；
-- 诚实标记：单轮问答；多轮记忆与流式输出待后续批次（issues.md #32）。
+- W19 多轮：对话历史经检查点持久化（Worker 以对话根 id 为 thread_id），
+  上下文 recent 段携带历史（截断由网关 plan_context 预算决定，不静默截断）；
+  流式：优先 gateway.stream，delta 以 step 事件增量推送（partial=True）；
+  网关无 stream 能力时诚实回退 generate（不是失败）。
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ from atlas.graphs.runtime import (
 )
 
 CHAT_GRAPH_VERSION = "w17-chat"
+#: W19 多轮对话图版本（w17-chat 保留注册：旧运行沿用记录版本，不做未受测迁移）
+W19_CHAT_GRAPH_VERSION = "w19-chat"
 CHAT_STEP_ID = "chat-answer"
 
 
@@ -36,6 +41,25 @@ class ChatGraphState(TypedDict, total=False):
     kind: str
     goal: str
     privacy: str
+    errors: list[dict]
+    outcome: str
+    answer: str
+    provider: str
+    model_id: str
+
+
+class ChatMultiturnState(TypedDict, total=False):
+    """W19 多轮对话状态：history 承载对话历史（检查点持久化，JSON 可序列化）。"""
+
+    task_id: str
+    run_id: str
+    graph_version: str
+    owner_id: str
+    kind: str
+    goal: str
+    privacy: str
+    history: list[dict]  # [{"role": "user"|"assistant", "content": str}]
+    turn: int
     errors: list[dict]
     outcome: str
     answer: str
@@ -123,5 +147,116 @@ def build_chat_graph(
     return graph.compile(checkpointer=checkpointer)
 
 
+def build_chat_multiturn_graph(
+    runtime: GraphRuntime,
+    *,
+    checkpointer: Any = None,
+    graph_version: str = W19_CHAT_GRAPH_VERSION,
+    limits: Limits = DEFAULT_LIMITS,
+):
+    """构建编译后的多轮对话图（w19-chat）。签名与主图一致（Worker 统一构建入口）。"""
+
+    async def answer(state: ChatMultiturnState) -> dict:
+        control = await runtime.check_control()
+        if control == CONTROL_PAUSE:
+            return {"outcome": "paused"}
+        if control in (CONTROL_CANCEL, CONTROL_CANCEL_UNKNOWN):
+            return {"outcome": "cancelled" if control == CONTROL_CANCEL else "cancel_unknown"}
+        gateway = runtime.chat_gateway
+        if gateway is None:
+            return {
+                "outcome": "failed",
+                "errors": [
+                    {
+                        "code": "MODEL_GATEWAY_UNAVAILABLE",
+                        "message": "模型网关未装配（供应商配置缺失）",
+                        "step_id": CHAT_STEP_ID,
+                    }
+                ],
+            }
+        history = [dict(item) for item in (state.get("history") or [])]
+        turn = int(state.get("turn") or 0)
+        request = ModelRequest(
+            request_id=str(state.get("run_id") or ""),
+            purpose="chat",
+            privacy=map_privacy(str(state.get("privacy") or "private")),
+            context=ContextSegments(
+                goal=str(state.get("goal") or ""),
+                recent=tuple(history),
+            ),
+            allowed_targets=runtime.chat_allowed_targets,
+            mode=ModelMode.AUTO,
+            owner_id=str(state.get("owner_id") or ""),
+            task_id=str(state.get("task_id") or ""),
+            step_id=CHAT_STEP_ID,
+        )
+        stream_fn = getattr(gateway, "stream", None)
+        provider = ""
+        model_id = ""
+        finish_reason = ""
+        try:
+            if stream_fn is not None:
+                # 流式：delta 增量推送（partial 事件）；末块携带 finish_reason/usage
+                text = ""
+                async for chunk in stream_fn(request):
+                    if chunk.delta:
+                        text += chunk.delta
+                        await runtime.emit_step(
+                            {
+                                "step_id": CHAT_STEP_ID,
+                                "delta": chunk.delta,
+                                "partial": True,
+                                "provider": chunk.provider,
+                                "model_id": chunk.model_id,
+                            }
+                        )
+                    provider = chunk.provider or provider
+                    model_id = chunk.model_id or model_id
+                    finish_reason = chunk.finish_reason or finish_reason
+            else:
+                # 诚实回退：网关无流式能力时走单轮 generate（不是失败）
+                result = await gateway.generate(request)
+                text = result.text or ""
+                provider = result.provider
+                model_id = result.model_id
+                finish_reason = result.finish_reason
+        except Exception as exc:  # noqa: BLE001 —— 网关异常统一如实转失败
+            return {
+                "outcome": "failed",
+                "errors": [
+                    {
+                        "code": "MODEL_CALL_FAILED",
+                        "message": f"模型调用失败：{type(exc).__name__}",
+                        "step_id": CHAT_STEP_ID,
+                    }
+                ],
+            }
+        await runtime.emit_step(
+            {
+                "step_id": CHAT_STEP_ID,
+                "answer": text,
+                "provider": provider,
+                "model_id": model_id,
+                "finish_reason": finish_reason,
+                "turn": turn,
+            }
+        )
+        return {
+            "outcome": "succeeded",
+            "answer": text,
+            "history": history + [{"role": "assistant", "content": text}],
+            "turn": turn + 1,
+            "provider": provider,
+            "model_id": model_id,
+        }
+
+    graph = StateGraph(ChatMultiturnState)
+    graph.add_node("answer", answer)
+    graph.set_entry_point("answer")
+    graph.add_edge("answer", END)
+    return graph.compile(checkpointer=checkpointer)
+
+
 def register_default() -> None:
     register(CHAT_GRAPH_VERSION, build_chat_graph)
+    register(W19_CHAT_GRAPH_VERSION, build_chat_multiturn_graph)
