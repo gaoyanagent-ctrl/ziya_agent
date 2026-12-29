@@ -1,8 +1,8 @@
 # 项目进度
 
 **项目** Atlas（ziya）个人 AI Agent ・ **基线** Atlas-01/02/03 v1.0（2026-12-27）
-**当前阶段** W00–W16 全部完成；W17 对话真实执行与 Worker 常驻已交付
-（图编排第一批，2026-12-28）。生产切换与 E01–E06 用户验收待用户授权。
+**当前阶段** W00–W17 全部完成；W18 调研子图分派已交付（图编排第二批，
+2026-12-29）。生产切换与 E01–E06 用户验收待用户授权。
 
 ## 阶段状态
 
@@ -37,6 +37,7 @@
 | W15 | 发布与验收 | W01–W14 | ✅ 交付包完成 | docs/acceptance/W15-release.md（AT/E/Q 汇总 + 发布回滚 + 交付清单）；用户验收与生产切换待授权 |
 | W16 | 模型配置（M04 扩展） | W04 | ✅ 完成 | 验收记录 docs/acceptance/W16-AT16.md；ADR-0016；供应商管理 + 用途路由 + 路由日志 + ModelsPage 真实接入；worker 运行时消费待图编排批次（#31） |
 | W17 | 对话真实执行（图编排第一批） | W03、W04、W16 | ✅ 完成 | 验收记录 docs/acceptance/W17-AT17.md；ADR-0017；w17-chat 对话图 + kind 分派 + Worker 常驻 + SSE step 修复；多轮/流式待 #32，其余 kind 分派待图编排后续批次 |
+| W18 | 调研子图分派（图编排第二批） | W08、W17 | ✅ 完成 | 验收记录 docs/acceptance/W18-AT18.md；ADR-0018；research → w08-research 分派 + 搜索诚实失败策略（#7）+ 报告摘要 step 回写；learn/build/knowledge 分派待后续批次 |
 
 ## W00 阶段报告（2026-12-27）
 
@@ -492,8 +493,33 @@ dev-services Worker 常驻，前端任务详情渲染回答 + SSE 订阅补 step
 **回归**：单元 464（+6）/ 迁移 3 / 集成 134（+4）/ web 55（+1）/ mypy / ruff 全绿；
 证据 docs/acceptance/evidence/2026-12-28-W17-regression.log。
 
+## W18 阶段报告（2026-12-29）
+
+**需求来源**：W17 交付后按开发计划推进图编排第二批（调研分派）；用户指示
+「开工」按建议顺序执行。
+
+**交付物**：claim_next kind 分派增 research → w08-research；Worker 子图构建
+分支（服务注入式 build_research_graph + 检查点接线）；搜索源诚实策略
+（UnavailableSearchSource + research_recordings_path 配置）；search 节点
+ResearchError 处理与 route_after_search 错误覆盖修复（真实缺陷）；报告摘要
+_research_summary 经 step 事件回写；crash 分支 traceback 日志；单元 5 项 +
+集成 3 项，验收记录 W18-AT18.md，ADR-0018。
+
+**结论**：
+1. 调研任务提交后由 Worker 经 w08-research 子图真实执行；报告摘要（事实/
+   依据链接/冲突并列/缺口/诚实标记）经任务详情 step 事件呈现。
+2. 安全纪律不降级：搜索未授权诚实失败 SEARCH_UNAVAILABLE，绝不以模型常识
+   冒充搜索结果；抓取走真实 HTTP 管线（DNS 出口守卫拦截回环/内网/元数据）。
+3. 诚实标记：真实搜索 API 待 #7 授权（录制夹具模拟先行）；真实浏览器待
+   #26；learn/build/knowledge 分派未接（#29/#23/#24）。
+
+**回归**：单元 469（+5）/ 集成 137（+3）/ web 55 / tsc / vite build /
+contract-check / ruff / mypy 全绿；make ci 全序列通过；证据
+docs/acceptance/evidence/2026-12-29-W18-regression.log。
+
 ## 更新日志
 
+- 2026-12-29 W18 调研子图分派交付：research → w08-research + 搜索诚实失败策略 + 报告摘要 step 回写（ADR-0018；AT18 验收通过）
 - 2026-12-28 W17 对话真实执行与 Worker 常驻交付：w17-chat 对话图 + kind 分派 + SSE step 修复（ADR-0017；AT17 验收通过；部署冒烟另行记录）
 - 2026-12-28 W16 模型配置功能交付：供应商管理 + 用途路由 + 路由日志 + ModelsPage 真实接入（ADR-0016；AT16 验收通过）
 - 2026-12-28：W15 发布验收包交付（发布汇总 + v0.1.0-preview 开发预览标签）；

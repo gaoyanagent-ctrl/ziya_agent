@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     # W04 模型网关（受信配置；密钥只以文件路径出现，配置中无明文）
     model_providers_config: str = "deploy/model-providers.json"
     model_routing_log_path: str = "var/model-routing-log.jsonl"
+    # W18 调研（可选）：录制搜索夹具路径；未配置 → 搜索诚实失败（issue #7）
+    research_recordings_path: str = ""
 
     # W06 拾页知识源（密钥只以文件路径出现，配置中无明文；未配置 → 诚实拒绝）
     spark_base_url: str = ""

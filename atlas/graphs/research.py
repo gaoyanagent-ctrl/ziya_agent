@@ -28,6 +28,8 @@ from atlas.domain.research import ResearchError
 from atlas.graphs import registry
 from atlas.ports.research import SearchResult
 
+RESEARCH_GRAPH_VERSION = "w08-research"
+
 
 class ResearchGraphState(TypedDict, total=False):
     """调研子图状态：所有字段 JSON 可序列化（检查点持久化纪律）。"""
@@ -65,14 +67,22 @@ def build_research_graph(
     service: ResearchService,
     *,
     checkpointer: Any = None,
-    graph_version: str = "w08-research",
+    graph_version: str = RESEARCH_GRAPH_VERSION,
 ):
     """构建编译后的调研子图。checkpointer 由 Worker 注入（挂接待落地，如实标记）。"""
 
     async def search(state: ResearchGraphState) -> dict:
         query = state.get("query", "")
         limit = state.get("limit", 8)
-        results = await service.search_phase(query, limit=limit)
+        try:
+            results = await service.search_phase(query, limit=limit)
+        except ResearchError as exc:
+            # W18：搜索源不可用（如 API 未授权）诚实失败，不生成成功结论
+            return {
+                "results": [],
+                "outcome": "error",
+                "errors": [{"code": exc.code, "message": exc.message, "status": exc.status}],
+            }
         if not results:
             return {
                 "results": [],
@@ -92,7 +102,9 @@ def build_research_graph(
         }
 
     def route_after_search(state: ResearchGraphState) -> str:
-        if state.get("outcome") == "no_results":
+        # W18：error（如搜索源不可用）与 no_results 一样直达 finish，
+        # 诚实失败不被后续抓取阶段覆盖
+        if state.get("outcome") in ("no_results", "error"):
             return "finish"
         return "collect_and_report"
 
@@ -163,7 +175,7 @@ def build_research_graph(
 
 
 def register_default() -> None:
-    registry.register("w08-research", build_research_graph)
+    registry.register(RESEARCH_GRAPH_VERSION, build_research_graph)
 
 
 register_default()
