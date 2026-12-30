@@ -26,7 +26,7 @@ from atlas.domain.task import (
     internal_transition,
 )
 from atlas.ports.auth import AuditSink, Clock
-from atlas.ports.operations import OperationRepository
+from atlas.ports.operations import OperationRecord, OperationRepository
 from atlas.ports.task import (
     IdempotencyRecord,
     IdempotencyRepository,
@@ -405,6 +405,7 @@ class TaskService:
         resolution: str | None = None,
         evidence: str = "",
         input_ref: str = "",
+        op_key: str = "",
     ) -> CreatedTask:
         # 锁定任务行后按提交顺序处理（Atlas-02 §3.1）
         task = await self._tasks.get_for_owner(task_id, owner_id, lock=True)
@@ -422,6 +423,42 @@ class TaskService:
             _validate_reconcile(resolution, evidence)
         if command is TaskCommand.REPLY and not input_ref.strip():
             raise TaskError("VALIDATION_ERROR", "回复命令必须附带输入内容", status=422)
+
+        # B01：核查逐笔绑定目标操作——任务下存在待核查（UNKNOWN）操作时必须指定 op_key，
+        # 且一次只确认该笔；目标不存在/不属于本任务 → 404，非待核查状态（如已被下游
+        # 回执确认）→ 409；两种拒绝均不修改账本。
+        reconcile_operation: OperationRecord | None = None
+        pending_unknown: list[OperationRecord] = []
+        if command is TaskCommand.RECONCILE:
+            pending_unknown = await self._unknown_operations(task)
+            if pending_unknown:
+                target_key = op_key.strip()
+                if not target_key:
+                    raise TaskError(
+                        "VALIDATION_ERROR",
+                        "存在待核查操作，核查必须指定 op_key 逐笔进行",
+                        status=422,
+                    )
+                candidate = (
+                    await self._operations.get_by_op_key(target_key, lock=True)
+                    if self._operations is not None
+                    else None
+                )
+                if (
+                    candidate is None
+                    or candidate.task_id != task.id
+                    or candidate.owner_id != owner_id
+                ):
+                    raise TaskError("OPERATION_NOT_FOUND", "目标操作不存在或不可见", status=404)
+                if candidate.state is not OperationState.UNKNOWN:
+                    raise TaskError(
+                        "OPERATION_STATE_CONFLICT",
+                        "目标操作并非待核查状态（可能已被下游回执确认）",
+                        status=409,
+                        details={"state": candidate.state.value},
+                    )
+                reconcile_operation = candidate
+
         target = command_transition(task.status, command, resolution)
         if target is None:
             raise TaskError(
@@ -437,6 +474,38 @@ class TaskService:
             return CreatedTask(202, self._creation_response(child))
 
         now = self._clock.now()
+        remaining_unknown = 0
+        if reconcile_operation is not None:
+            # B01：只同步目标操作的账本结论；其余待核查操作保持 UNKNOWN，任务保持冻结。
+            remaining_unknown = len(pending_unknown) - 1
+            trigger = "confirm" if resolution == "succeeded" else "not_sent"
+            transition = operation_transition(OperationState.UNKNOWN, trigger)
+            if transition is None:  # 冻结状态机下不可达；防御性拒绝
+                raise TaskError("OPERATION_STATE_CONFLICT", "目标操作不能应用该结论", status=409)
+            reconcile_operation.state = transition
+            reconcile_operation.external_receipt = {
+                "source": "manual_review",
+                "conclusion": resolution,
+                "evidence_digest": _evidence_digest(evidence),
+                "reviewed_at": now.isoformat(),
+            }
+            if transition is OperationState.CONFIRMED:
+                reconcile_operation.confirmed_at = now
+            reconcile_operation.updated_at = now
+            if remaining_unknown > 0:
+                target = TaskStatus.NEEDS_REVIEW
+            else:
+                # 最后一笔：按全部操作结果确定可恢复或终止（有已确认成功 → 恢复；否则终止）
+                # 目标笔的结论以内存状态为准（update 在目标计算之后执行）。
+                confirmed = reconcile_operation.state is OperationState.CONFIRMED
+                if not confirmed and self._operations is not None:
+                    operations = await self._operations.list_for_task(task.id)
+                    confirmed = any(
+                        o.state is OperationState.CONFIRMED
+                        for o in operations
+                        if o.owner_id == owner_id and o.id != reconcile_operation.id
+                    )
+                target = TaskStatus.QUEUED if confirmed else TaskStatus.CANCELLED
         task.status = target
         task.version += 1
         task.updated_at = now
@@ -444,14 +513,28 @@ class TaskService:
             # A02：回复内容持久化到任务行，Worker 恢复中断时消费一次后清空
             task.pending_input = input_ref
         await self._tasks.update(task)
+        if reconcile_operation is not None and self._operations is not None:
+            await self._operations.update(reconcile_operation)
         command_extra: dict = {"action": command.value}
         if command is TaskCommand.RECONCILE:
             command_extra["resolution"] = resolution
             command_extra["evidence_digest"] = _evidence_digest(evidence)
+            if reconcile_operation is not None:
+                command_extra["op_key"] = reconcile_operation.op_key
+                command_extra["operation_state"] = reconcile_operation.state.value
+                command_extra["remaining_unknown"] = remaining_unknown
         await self._append_event(task, "task.status", trace_id=trace_id, extra=command_extra)
         if command is TaskCommand.RECONCILE:
-            # A01：同步 UNKNOWN 操作账本结论并写审计记录（证据只存受控摘要引用）
-            await self._sync_reconcile_ledger(task, resolution, evidence, trace_id)
+            # A01/B01：审计关联具体操作、结论与证据摘要引用（正文不入账本与事件流）
+            await self._record_reconcile_audit(
+                task,
+                resolution=resolution,
+                evidence=evidence,
+                trace_id=trace_id,
+                operation=reconcile_operation,
+                remaining_unknown=remaining_unknown,
+                now=now,
+            )
         if target in TERMINAL_STATUSES:
             await self._append_event(
                 task,
@@ -462,46 +545,59 @@ class TaskService:
         self._db.commit()
         return CreatedTask(202, self.snapshot(task))
 
-    async def _sync_reconcile_ledger(
-        self, task: TaskRecord, resolution: str | None, evidence: str, trace_id: str
-    ) -> None:
-        """A01：人工核查结论同步到操作账本（UNKNOWN → CONFIRMED/NOT_SENT）并写审计。
+    async def _unknown_operations(self, task: TaskRecord) -> list[OperationRecord]:
+        """B01：任务下待核查操作清单（属主匹配且状态 UNKNOWN）。未注入账本时为空。"""
+        if self._operations is None:
+            return []
+        operations = await self._operations.list_for_task(task.id)
+        return [
+            operation
+            for operation in operations
+            if operation.owner_id == task.owner_id and operation.state is OperationState.UNKNOWN
+        ]
 
-        证据正文不入账本与事件流，只持久化 SHA-256 摘要作为受控证据引用；
-        并发/重放安全：任务行已加锁且版本递增，账本状态机拒绝重复转换。
+    async def _record_reconcile_audit(
+        self,
+        task: TaskRecord,
+        *,
+        resolution: str | None,
+        evidence: str,
+        trace_id: str,
+        operation: OperationRecord | None,
+        remaining_unknown: int,
+        now: datetime,
+    ) -> None:
+        """A01/B01：写核查审计——关联具体操作、结论与证据摘要引用。
+
+        证据正文不入审计与事件流，只持久化 SHA-256 摘要作为受控证据引用；
+        逐笔核查时 payload 携带 operation_id/op_key/operation_state/remaining_unknown，
+        无账本绑定的核查（任务级结论）仅携带任务级字段。
         """
-        now = self._clock.now()
-        if self._operations is not None:
-            operations = await self._operations.list_for_task(task.id)
-            trigger = "confirm" if resolution == "succeeded" else "not_sent"
-            for operation in operations:
-                if operation.owner_id != task.owner_id:
-                    continue
-                if operation.state is not OperationState.UNKNOWN:
-                    continue
-                transition = operation_transition(operation.state, trigger)
-                if transition is None:
-                    continue
-                operation.state = transition
-                operation.external_receipt = {
-                    "source": "manual_review",
-                    "conclusion": resolution,
-                    "evidence_digest": _evidence_digest(evidence),
-                    "reviewed_at": now.isoformat(),
+        if self._audit is None:
+            return
+        payload: dict = {
+            "task_id": task.id,
+            "conclusion": resolution,
+            "evidence_digest": _evidence_digest(evidence),
+        }
+        if operation is not None:
+            payload.update(
+                {
+                    "operation_id": operation.id,
+                    "op_key": operation.op_key,
+                    "operation_state": operation.state.value,
+                    "remaining_unknown": remaining_unknown,
                 }
-                if transition is OperationState.CONFIRMED:
-                    operation.confirmed_at = now
-                operation.updated_at = now
-                await self._operations.update(operation)
-        if self._audit is not None:
-            await self._audit.record(
-                actor_id=task.owner_id,
-                action="task.reconcile",
-                target=task.id,
-                outcome=str(resolution),
-                trace_id=trace_id,
-                now=now,
             )
+        await self._audit.record(
+            actor_id=task.owner_id,
+            action="task.reconcile",
+            target=task.id,
+            outcome=str(resolution),
+            trace_id=trace_id,
+            now=now,
+            payload=payload,
+        )
 
     async def _create_child(self, parent: TaskRecord, trace_id: str) -> TaskRecord:
         now = self._clock.now()

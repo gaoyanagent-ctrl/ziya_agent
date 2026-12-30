@@ -93,4 +93,5 @@ class AuditSink(Protocol):
         outcome: str,
         trace_id: str,
         now: datetime,
+        payload: dict | None = None,
     ) -> None: ...

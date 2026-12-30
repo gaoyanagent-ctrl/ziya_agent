@@ -13,7 +13,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -40,11 +40,13 @@ from atlas.application.task import TaskError, TaskService
 from atlas.domain.policy import (
     ActionEffect,
     ActionProposal,
+    ApprovalState,
     DataLevel,
     OperationState,
     RiskLevel,
 )
 from atlas.domain.task import TaskCommand, TaskStatus
+from atlas.ports.operations import ApprovalRecord, OperationRecord
 from atlas.ports.task import TaskRecord
 from tests.integration.conftest import ADMIN_LOGIN, ADMIN_PASSWORD, TEST_DB_URL
 
@@ -281,6 +283,7 @@ def test_a01_reconcile_succeeded_syncs_ledger_and_audit(engine: Engine, seeded_a
                 trace_id="w20-a01-confirm",
                 resolution="succeeded",
                 evidence=EVIDENCE,
+                op_key=op_key,
             )
             assert (await get_task(bundle, task.id)).status is TaskStatus.QUEUED
 
@@ -300,12 +303,20 @@ def test_a01_reconcile_succeeded_syncs_ledger_and_audit(engine: Engine, seeded_a
             with engine.connect() as conn:
                 audit_rows = conn.execute(
                     text(
-                        "SELECT action, outcome FROM app.audit "
+                        "SELECT action, outcome, payload FROM app.audit "
                         "WHERE action = 'task.reconcile' AND target = :tid"
                     ),
                     {"tid": task.id},
                 ).all()
-            assert [tuple(row) for row in audit_rows] == [("task.reconcile", "succeeded")]
+            assert [(row[0], row[1]) for row in audit_rows] == [("task.reconcile", "succeeded")]
+            # B01：审计关联具体操作、结论与证据摘要
+            audit_payload = audit_rows[0][2]
+            if isinstance(audit_payload, str):
+                audit_payload = json.loads(audit_payload)
+            assert audit_payload["op_key"] == op_key
+            assert audit_payload["conclusion"] == "succeeded"
+            assert audit_payload["evidence_digest"] == digest
+            assert audit_payload["remaining_unknown"] == 0
 
             with engine.connect() as conn:
                 payload = conn.execute(
@@ -318,6 +329,8 @@ def test_a01_reconcile_succeeded_syncs_ledger_and_audit(engine: Engine, seeded_a
             event = json.loads(payload) if isinstance(payload, str) else payload
             assert event["resolution"] == "succeeded"
             assert event["evidence_digest"] == digest
+            assert event["op_key"] == op_key
+            assert event["remaining_unknown"] == 0
 
             # 重放：版本已递增，旧版本命令被拒（409），不得重复派发
             with pytest.raises(TaskError) as exc_info:
@@ -356,6 +369,7 @@ def test_a01_reconcile_not_executed_cancels_and_marks_not_sent(
                 trace_id="w20-a01-not-sent",
                 resolution="not_executed",
                 evidence=EVIDENCE,
+                op_key=op_key,
             )
             assert (await get_task(bundle, task.id)).status is TaskStatus.CANCELLED
             ops = await bundle.operations.list_for_task(task.id)
@@ -433,9 +447,20 @@ def test_a01_api_page_path_reconcile(
     # 缺结论 → 422
     response = post_command({"action": "reconcile", "evidence": EVIDENCE}, version)
     assert response.status_code == 422
-    # 有效结论 → 202，任务恢复排队
+    # 存在待核查操作但未指定目标 → 422（B01 逐笔核查）
     response = post_command(
         {"action": "reconcile", "resolution": "succeeded", "evidence": EVIDENCE}, version
+    )
+    assert response.status_code == 422
+    # 有效结论 + 目标操作 → 202，任务恢复排队
+    response = post_command(
+        {
+            "action": "reconcile",
+            "resolution": "succeeded",
+            "evidence": EVIDENCE,
+            "op_key": op_key,
+        },
+        version,
     )
     assert response.status_code == 202
     assert response.json()["status"] == "QUEUED"
@@ -451,6 +476,320 @@ def test_a01_api_page_path_reconcile(
             bundle.db.close()
 
     asyncio.run(verify_ledger())
+
+
+# -- B01：逐笔核查——同一任务多笔 UNKNOWN 操作逐笔确认，未清完任务保持冻结 --
+
+
+async def add_second_unknown_operation(bundle: Bundle, task: TaskRecord, first_op_key: str) -> str:
+    """构造同一任务下第二笔 UNKNOWN 操作（固化 B01 双操作复现场景）。
+
+    复制原批准与账本记录的语义：新主键、新 approval_id，不同的 op_key、
+    logical_step 与 idempotency_key；状态直接 UNKNOWN（代表派发结果未知）。
+    """
+    now = datetime.now(UTC)
+    second_op_key = first_op_key + "-second"
+    approval_id = str(uuid.uuid4())
+    await SqlApprovalRepository(bundle.db).add(
+        ApprovalRecord(
+            id=approval_id,
+            owner_id=task.owner_id,
+            task_id=task.id,
+            op_key=second_op_key,
+            digest="c" * 64,
+            risk=RiskLevel.L4,
+            data_level=DataLevel.PERSONAL,
+            status=ApprovalState.APPROVED,
+            summary={"tool": FAKE_TOOL, "logical_step": "send-mail-2"},
+            expires_at=now + timedelta(hours=1),
+            created_at=now,
+            updated_at=now,
+            decided_at=now,
+            decided_by=task.owner_id,
+        )
+    )
+    await bundle.operations.add(
+        OperationRecord(
+            id=str(uuid.uuid4()),
+            owner_id=task.owner_id,
+            task_id=task.id,
+            op_key=second_op_key,
+            approval_id=approval_id,
+            tool=FAKE_TOOL,
+            tool_version="1.0.0",
+            logical_step="send-mail-2",
+            intent_version="1",
+            request_digest="d" * 64,
+            state=OperationState.UNKNOWN,
+            idempotency_key=second_op_key,
+        )
+    )
+    bundle.db.commit()
+    return second_op_key
+
+
+def test_b01_double_unknown_reconciled_one_by_one(engine: Engine, seeded_admin: dict) -> None:
+    """B01 核心复现：双 UNKNOWN 操作——单次核查只确认目标笔；仍有待核查笔时
+    任务保持 NEEDS_REVIEW；最后一笔后按全部操作结果确定恢复或终止；
+    审计逐笔关联操作、结论与证据摘要；旧版本重放 409。
+
+    「仍未知」分支由 AT05 对账服务覆盖（query_receipt 查无回执 → 保持 UNKNOWN）。
+    """
+
+    async def scenario() -> None:
+        bundle = make_bundle(engine, admin_owner_id(engine))
+        try:
+            task = await create_task_record(bundle, "B01-双操作核查")
+            first_key = await drive_to_unknown_operation(bundle, task)
+            second_key = await add_second_unknown_operation(bundle, task, first_key)
+            fresh = await get_task(bundle, task.id)
+            assert fresh.status is TaskStatus.NEEDS_REVIEW
+
+            # 第一笔：succeeded → 仅该笔 CONFIRMED，第二笔保持 UNKNOWN，任务保持冻结
+            await bundle.task_service.apply_command(
+                owner_id=bundle.owner_id,
+                task_id=task.id,
+                command=TaskCommand.RECONCILE,
+                expected_version=fresh.version,
+                trace_id="w20-b01-1",
+                resolution="succeeded",
+                evidence=EVIDENCE,
+                op_key=first_key,
+            )
+            assert (await get_task(bundle, task.id)).status is TaskStatus.NEEDS_REVIEW
+            ops = {o.op_key: o for o in await bundle.operations.list_for_task(task.id)}
+            assert ops[first_key].state is OperationState.CONFIRMED
+            assert ops[second_key].state is OperationState.UNKNOWN
+
+            # 旧版本重放 → 409，不得重复派发或覆盖结论
+            with pytest.raises(TaskError) as exc_info:
+                await bundle.task_service.apply_command(
+                    owner_id=bundle.owner_id,
+                    task_id=task.id,
+                    command=TaskCommand.RECONCILE,
+                    expected_version=fresh.version,
+                    trace_id="w20-b01-replay",
+                    resolution="succeeded",
+                    evidence=EVIDENCE,
+                    op_key=second_key,
+                )
+            assert exc_info.value.status == 409
+
+            # 第二笔：not_executed → 无剩余待核查；存在已确认成功 → 任务恢复 QUEUED
+            mid = await get_task(bundle, task.id)
+            await bundle.task_service.apply_command(
+                owner_id=bundle.owner_id,
+                task_id=task.id,
+                command=TaskCommand.RECONCILE,
+                expected_version=mid.version,
+                trace_id="w20-b01-2",
+                resolution="not_executed",
+                evidence=EVIDENCE,
+                op_key=second_key,
+            )
+            assert (await get_task(bundle, task.id)).status is TaskStatus.QUEUED
+            ops = {o.op_key: o for o in await bundle.operations.list_for_task(task.id)}
+            assert ops[second_key].state is OperationState.NOT_SENT
+
+            # 审计逐笔关联：操作键、结论、证据摘要、剩余待核查数；证据正文不入审计
+            digest = hashlib.sha256(EVIDENCE.strip().encode("utf-8")).hexdigest()[:16]
+            with engine.connect() as conn:
+                rows = conn.execute(
+                    text(
+                        "SELECT outcome, payload FROM app.audit "
+                        "WHERE action = 'task.reconcile' AND target = :tid"
+                    ),
+                    {"tid": task.id},
+                ).all()
+            by_key: dict[str, dict] = {}
+            outcomes: dict[str, str] = {}
+            for outcome, raw_payload in rows:
+                payload = raw_payload if isinstance(raw_payload, dict) else json.loads(raw_payload)
+                by_key[payload["op_key"]] = payload
+                outcomes[payload["op_key"]] = outcome
+            assert set(by_key) == {first_key, second_key}
+            assert outcomes[first_key] == "succeeded"
+            assert outcomes[second_key] == "not_executed"
+            assert by_key[first_key]["operation_state"] == "CONFIRMED"
+            assert by_key[first_key]["remaining_unknown"] == 1
+            assert by_key[first_key]["evidence_digest"] == digest
+            assert by_key[second_key]["operation_state"] == "NOT_SENT"
+            assert by_key[second_key]["remaining_unknown"] == 0
+            assert all(EVIDENCE not in json.dumps(p, ensure_ascii=False) for p in by_key.values())
+        finally:
+            bundle.db.close()
+
+    asyncio.run(scenario())
+
+
+def test_b01_reconcile_without_op_key_rejected(engine: Engine, seeded_admin: dict) -> None:
+    """B01：存在待核查操作时未指定目标 → 422，账本与任务状态均不变。"""
+
+    async def scenario() -> None:
+        bundle = make_bundle(engine, admin_owner_id(engine))
+        try:
+            task = await create_task_record(bundle, "B01-未指定目标")
+            first_key = await drive_to_unknown_operation(bundle, task)
+            second_key = await add_second_unknown_operation(bundle, task, first_key)
+            fresh = await get_task(bundle, task.id)
+            with pytest.raises(TaskError) as exc_info:
+                await bundle.task_service.apply_command(
+                    owner_id=bundle.owner_id,
+                    task_id=task.id,
+                    command=TaskCommand.RECONCILE,
+                    expected_version=fresh.version,
+                    trace_id="w20-b01-nokey",
+                    resolution="succeeded",
+                    evidence=EVIDENCE,
+                )
+            assert exc_info.value.status == 422
+            assert exc_info.value.code == "VALIDATION_ERROR"
+            ops = {o.op_key: o for o in await bundle.operations.list_for_task(task.id)}
+            assert ops[first_key].state is OperationState.UNKNOWN
+            assert ops[second_key].state is OperationState.UNKNOWN
+            again = await get_task(bundle, task.id)
+            assert again.status is TaskStatus.NEEDS_REVIEW
+            assert again.version == fresh.version
+        finally:
+            bundle.db.close()
+
+    asyncio.run(scenario())
+
+
+def test_b01_reconcile_foreign_or_stale_target_rejected(engine: Engine, seeded_admin: dict) -> None:
+    """B01：目标不属于本任务 → 404；重复核查已确认笔 → 409 且不覆盖已确认结论。"""
+
+    async def scenario() -> None:
+        bundle = make_bundle(engine, admin_owner_id(engine))
+        try:
+            task = await create_task_record(bundle, "B01-目标校验")
+            first_key = await drive_to_unknown_operation(bundle, task)
+            second_key = await add_second_unknown_operation(bundle, task, first_key)
+            other_task = await create_task_record(bundle, "B01-他任务操作")
+            other_key = await drive_to_unknown_operation(bundle, other_task)
+            fresh = await get_task(bundle, task.id)
+
+            # 目标操作属于另一任务 → 404，本任务账本不变
+            with pytest.raises(TaskError) as exc_info:
+                await bundle.task_service.apply_command(
+                    owner_id=bundle.owner_id,
+                    task_id=task.id,
+                    command=TaskCommand.RECONCILE,
+                    expected_version=fresh.version,
+                    trace_id="w20-b01-foreign",
+                    resolution="succeeded",
+                    evidence=EVIDENCE,
+                    op_key=other_key,
+                )
+            assert exc_info.value.status == 404
+            ops = {o.op_key: o for o in await bundle.operations.list_for_task(task.id)}
+            assert ops[first_key].state is OperationState.UNKNOWN
+
+            # 确认第一笔 → 任务仍冻结（第二笔待核查）
+            await bundle.task_service.apply_command(
+                owner_id=bundle.owner_id,
+                task_id=task.id,
+                command=TaskCommand.RECONCILE,
+                expected_version=fresh.version,
+                trace_id="w20-b01-first",
+                resolution="succeeded",
+                evidence=EVIDENCE,
+                op_key=first_key,
+            )
+            mid = await get_task(bundle, task.id)
+            assert mid.status is TaskStatus.NEEDS_REVIEW
+
+            # 再次核查第一笔（已 CONFIRMED）→ 409，已确认结论不被覆盖
+            with pytest.raises(TaskError) as exc_info:
+                await bundle.task_service.apply_command(
+                    owner_id=bundle.owner_id,
+                    task_id=task.id,
+                    command=TaskCommand.RECONCILE,
+                    expected_version=mid.version,
+                    trace_id="w20-b01-stale",
+                    resolution="not_executed",
+                    evidence=EVIDENCE,
+                    op_key=first_key,
+                )
+            assert exc_info.value.status == 409
+            assert exc_info.value.code == "OPERATION_STATE_CONFLICT"
+            ops = {o.op_key: o for o in await bundle.operations.list_for_task(task.id)}
+            assert ops[first_key].state is OperationState.CONFIRMED
+            receipt = ops[first_key].external_receipt or {}
+            assert receipt["conclusion"] == "succeeded"
+            # 失败核查不触碰待核查的第二笔
+            assert ops[second_key].state is OperationState.UNKNOWN
+        finally:
+            bundle.db.close()
+
+    asyncio.run(scenario())
+
+
+def test_b01_api_page_path_double_operations(
+    client: TestClient, seeded_admin: dict, engine: Engine
+) -> None:
+    """B01 页面路径：operations 端点逐笔展示；无目标 422；核查首笔任务仍冻结；
+    末笔后按全部结果恢复排队。"""
+    csrf = _login(client)
+    task_id = _create_task(client, csrf, goal="B01-API 双操作")
+    owner_id = admin_owner_id(engine)
+
+    async def setup() -> tuple[str, str, int]:
+        bundle = make_bundle(engine, owner_id)
+        try:
+            task = await get_task(bundle, task_id)
+            first_key = await drive_to_unknown_operation(bundle, task)
+            second_key = await add_second_unknown_operation(bundle, task, first_key)
+            fresh = await get_task(bundle, task_id)
+            return first_key, second_key, fresh.version
+        finally:
+            bundle.db.close()
+
+    first_key, second_key, version = asyncio.run(setup())
+
+    # 逐笔展示：operations 端点列出两笔待核查操作
+    response = client.get(f"/api/v1/tasks/{task_id}/operations")
+    assert response.status_code == 200
+    items = response.json()["items"]
+    unknown_keys = {item["op_key"] for item in items if item["state"] == "UNKNOWN"}
+    assert unknown_keys == {first_key, second_key}
+
+    def post_command(body: dict, ver: int):
+        return client.post(
+            f"/api/v1/tasks/{task_id}/commands",
+            json=body,
+            headers={"If-Match": f'"{ver}"', "X-CSRF-Token": csrf},
+        )
+
+    # 未指定目标 → 422
+    response = post_command(
+        {"action": "reconcile", "resolution": "succeeded", "evidence": EVIDENCE}, version
+    )
+    assert response.status_code == 422
+    # 核查首笔（succeeded）→ 202 但任务仍冻结
+    response = post_command(
+        {
+            "action": "reconcile",
+            "resolution": "succeeded",
+            "evidence": EVIDENCE,
+            "op_key": first_key,
+        },
+        version,
+    )
+    assert response.status_code == 202
+    assert response.json()["status"] == "NEEDS_REVIEW"
+    # 核查末笔（not_executed）→ 存在已确认成功 → 恢复排队
+    response = post_command(
+        {
+            "action": "reconcile",
+            "resolution": "not_executed",
+            "evidence": EVIDENCE,
+            "op_key": second_key,
+        },
+        version + 1,
+    )
+    assert response.status_code == 202
+    assert response.json()["status"] == "QUEUED"
 
 
 # -- A02：回复命令按 Atlas-02 §6 携带 input_ref，持久化后由 Worker 消费 --

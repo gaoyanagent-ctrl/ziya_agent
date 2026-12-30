@@ -81,6 +81,8 @@ class CommandRequest(BaseModel):
     # A02 修复：Atlas-02 §6 命令可附 input_ref（回复内容）或核查证据；
     # 旧实现缺失该字段导致前端 reply 请求被 extra_forbidden 拒绝。
     input_ref: str = Field(default="", max_length=4000)
+    # B01 修复：核查命令绑定目标操作（op_key）逐笔进行；存在多笔待核查操作时必填。
+    op_key: str = Field(default="", max_length=200)
 
 
 def _map_task_error(exc: TaskError) -> ApiError:
@@ -199,6 +201,7 @@ async def apply_command(
             resolution=body.resolution,
             evidence=body.evidence,
             input_ref=body.input_ref,
+            op_key=body.op_key,
         )
     except TaskError as exc:
         raise _map_task_error(exc) from exc

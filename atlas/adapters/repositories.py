@@ -199,6 +199,7 @@ class SqlAuditSink:
         outcome: str,
         trace_id: str,
         now: datetime,
+        payload: dict | None = None,
     ) -> None:
         self._db.add(
             AuditRow(
@@ -207,6 +208,8 @@ class SqlAuditSink:
                 target=target,
                 outcome=outcome,
                 trace_id=trace_id,
+                # B01：审计可关联具体操作、结论与证据摘要（受控引用，正文不入审计）
+                payload=payload if payload is not None else {},
                 created_at=now,
             )
         )
