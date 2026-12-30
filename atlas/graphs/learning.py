@@ -7,9 +7,10 @@
 - grade：提交答案并判题（客观题参考答案；开放题评分要点，不自动判分）；
   答错 → 回到 present 重试（历史保留）；答对/开放题收口 → 推进或完成
 
-诚实标记：子图已注册图版本 w14-learn；主图 kind=learn 分派与 Worker 消费
-随图编排工单落地（见问题清单），未经 Worker 真实联调。租约释放经任务层
-WAITING_INPUT 状态实现，本子图以 interrupt 边界表达等待语义。
+W20 B02：子图已注册图版本 w14-learn 并接入 Worker 分派（kind=learn →
+LEARN_GRAPH_VERSION）；interrupt 载荷携带 reason="input"，Worker 据此进入
+任务层 WAITING_INPUT 并释放租约，回复经 pending_input 恢复消费一次。
+租约释放经任务层 WAITING_INPUT 状态实现，本子图以 interrupt 边界表达等待语义。
 """
 
 from __future__ import annotations
@@ -21,6 +22,9 @@ from langgraph.graph import END, StateGraph
 from atlas.application.learning import LearningService
 from atlas.domain.learning import LearningError
 from atlas.graphs import registry
+
+#: W20 B02：学习图版本（Worker 分派 kind=learn 时使用；旧版本诚实拒绝策略不变）
+LEARN_GRAPH_VERSION = "w14-learn"
 
 
 class LearnGraphState(TypedDict, total=False):
@@ -41,9 +45,9 @@ def build_learn_graph(
     service: LearningService,
     *,
     checkpointer: Any = None,
-    graph_version: str = "w14-learn",
+    graph_version: str = LEARN_GRAPH_VERSION,
 ):
-    """构建编译后的学习子图。checkpointer 由 Worker 注入（挂接待落地，如实标记）。"""
+    """构建编译后的学习子图。checkpointer 由 Worker 注入（W20 B02 已接入分派）。"""
 
     async def present(state: LearnGraphState) -> dict:
         owner_id = state.get("owner_id", "")
@@ -70,11 +74,16 @@ def build_learn_graph(
         """等待用户输入边界：真实任务层在此进入 WAITING_INPUT 并释放租约。
 
         子图内以 interrupt 表达（Worker 注入 checkpointer 后生效）。
+        reason="input" 供 Worker 中断分派识别等待输入类中断（B02）。
         """
         from langgraph.types import interrupt
 
         payload = interrupt(
-            {"type": "learn.answer_requested", "chapter_id": state.get("chapter_id")}
+            {
+                "type": "learn.answer_requested",
+                "reason": "input",
+                "chapter_id": state.get("chapter_id"),
+            }
         )
         answer = payload.get("answer", "") if isinstance(payload, dict) else str(payload)
         return {"answer": answer}
@@ -131,7 +140,9 @@ def build_learn_graph(
     builder.add_node("grade", grade)
     builder.add_node("finish", lambda state: {})
     builder.set_entry_point("present")
-    builder.add_edge("present", "wait_answer")
+    # B02 修复：present 只保留条件路由——presented → wait_answer，
+    # completed/error → finish。此前并存的静态边会使 completed 路径也进入
+    # wait_answer 中断（无当前章节仍索要答案）。
     builder.add_conditional_edges(
         "present",
         lambda state: "wait_answer" if state.get("outcome") == "presented" else "finish",
@@ -146,7 +157,7 @@ def build_learn_graph(
 
 
 def register_default() -> None:
-    registry.register("w14-learn", build_learn_graph)
+    registry.register(LEARN_GRAPH_VERSION, build_learn_graph)
 
 
 register_default()

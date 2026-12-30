@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from apps.api.config import Settings
 from atlas.adapters.clock import SystemClock
 from atlas.adapters.db import make_engine, make_session_factory
+from atlas.adapters.learning.repository import SqlLessonRepository
 from atlas.adapters.repositories import (
     SqlApprovalRepository,
     SqlAuditSink,
@@ -54,6 +55,7 @@ from atlas.application.execution import (
     HeavySlotService,
     LeaseLostError,
 )
+from atlas.application.learning import LearningService
 from atlas.application.task import TaskService
 from atlas.domain.policy import (
     POLICY_VERSION,
@@ -68,6 +70,7 @@ from atlas.graphs.chat import CHAT_GRAPH_VERSION, W19_CHAT_GRAPH_VERSION
 from atlas.graphs.chat import register_default as register_chat_default
 from atlas.graphs.checkpoints import make_checkpointer
 from atlas.graphs.graph import register_default
+from atlas.graphs.learning import LEARN_GRAPH_VERSION, build_learn_graph
 from atlas.graphs.limits import DEFAULT_LIMITS, Limits
 from atlas.graphs.planning import derive_plan
 from atlas.graphs.research import RESEARCH_GRAPH_VERSION, build_research_graph
@@ -234,6 +237,16 @@ class AtlasWorker:
             clock=self._clock,
         )
 
+    async def _assemble_learning_service(self, db: Session) -> LearningService:
+        """W20 B02：装配学习服务（与 API 同一口径：课程判分/进度持久化到业务库）。"""
+        return LearningService(
+            lessons=SqlLessonRepository(db),
+            projects=SqlProjectRepository(db),
+            idempotency=SqlIdempotencyRepository(db),
+            clock=self._clock,
+            db=db,
+        )
+
     async def run_forever(self) -> int:
         processed = 0
         idle_deadline: float | None = None
@@ -266,6 +279,8 @@ class AtlasWorker:
                     # W19：chat → w19-chat 多轮对话图（w17-chat 保留供旧运行恢复）
                     "chat": W19_CHAT_GRAPH_VERSION,
                     "research": RESEARCH_GRAPH_VERSION,
+                    # W20 B02：learn → w14-learn 学习图（续答消费链路）
+                    "learn": LEARN_GRAPH_VERSION,
                 },
             )
         finally:
@@ -500,6 +515,15 @@ class AtlasWorker:
                 checkpointer=self._checkpointer,
                 graph_version=claim.run.graph_version,
             )
+        elif claim.run.graph_version == LEARN_GRAPH_VERSION:
+            # W20 B02：学习子图（服务注入式构建器，签名同调研图；不经 registry——
+            # registry 构建器签名是主图 runtime 契约）
+            service = await self._assemble_learning_service(db)
+            graph = build_learn_graph(
+                service,
+                checkpointer=self._checkpointer,
+                graph_version=claim.run.graph_version,
+            )
         else:
             builder_fn = registry.get_builder(claim.run.graph_version)
             if builder_fn is None:
@@ -549,6 +573,13 @@ class AtlasWorker:
                     initial = {
                         "query": claim.task.goal,
                         "limit": 8,
+                        "errors": [],
+                    }
+                elif claim.run.graph_version == LEARN_GRAPH_VERSION:
+                    # W20 B02：学习图初始状态——owner + lesson_id（material_refs 解析）
+                    initial = {
+                        "owner_id": claim.task.owner_id,
+                        "lesson_id": _lesson_id_from_refs(claim.task.material_refs),
                         "errors": [],
                     }
                 elif claim.run.graph_version == CHAT_GRAPH_VERSION:
@@ -634,6 +665,25 @@ class AtlasWorker:
                         reason="no_slot",
                     )
                     return "deferred"
+                if "input" in reasons:
+                    # W20 B02：等待用户输入中断 → 任务进入 WAITING_INPUT 并释放租约
+                    # （等待期间不持有租约，§3.1）；回复经 reply 命令暂存，恢复时消费一次。
+                    chapter_id = ""
+                    for intr in final.get("__interrupt__") or ():
+                        value = getattr(intr, "value", None)
+                        if isinstance(value, dict) and value.get("reason") == "input":
+                            chapter_id = str(value.get("chapter_id") or "")
+                            break
+                    await emit_step({"step_id": "learn-answer-requested", "chapter_id": chapter_id})
+                    await task_service.apply_internal(
+                        owner_id=claim.task.owner_id,
+                        task_id=claim.task.id,
+                        trigger="waiting_input",
+                        extra={"chapter_id": chapter_id},
+                    )
+                    db.commit()  # apply_internal 不提交，由调用方提交（ADR-0005）
+                    await execution.release_for_waiting(claim)
+                    return "waiting"
                 # 暂停中断：检查点保留位置；完成暂停收尾（PAUSING → PAUSED，释放租约）
                 checkpoint_ref = "langgraph:" + claim.run.id
                 snap = await self._checkpointer.aget_tuple(config)
@@ -670,6 +720,33 @@ class AtlasWorker:
             code = str(errors[-1].get("code", "RESEARCH_FAILED")) if errors else "RESEARCH_FAILED"
             await execution.complete(claim, outcome=TaskStatus.FAILED, error_code=code)
             return "failed:" + code
+
+        if claim.run.graph_version == LEARN_GRAPH_VERSION:
+            # W20 B02：学习子图终态口径——error → FAILED（诚实失败码）；
+            # graded/completed → learn-report step 事件回写反馈后 SUCCEEDED。
+            # 必须先于通用 outcome 映射，否则 graded/completed 会落到
+            # GRAPH_UNKNOWN_OUTCOME。
+            learn_outcome = str(final.get("outcome") or "")
+            if learn_outcome == "error":
+                errors = final.get("errors") or []
+                code = str(errors[-1].get("code") or "") if errors else ""
+                code = code or "LEARN_FAILED"
+                await execution.complete(claim, outcome=TaskStatus.FAILED, error_code=code)
+                return "failed:" + code
+            if learn_outcome in ("graded", "completed"):
+                # 图成功但暂存未清的重启场景兜底清理（幂等；防止旧回复被再次消费）
+                await self._clear_pending_input(db, claim)
+                await emit_step(
+                    {
+                        "step_id": "learn-report",
+                        "outcome": learn_outcome,
+                        "correct": final.get("correct"),
+                        "feedback": str(final.get("feedback") or ""),
+                        "chapter_id": str(final.get("chapter_id") or ""),
+                    }
+                )
+                await execution.complete(claim, outcome=TaskStatus.SUCCEEDED)
+                return "succeeded"
 
         outcome = str(final.get("outcome") or "")
         if outcome == "succeeded":
@@ -769,6 +846,18 @@ class AtlasWorker:
                     return
             finally:
                 hb_db.close()
+
+
+def _lesson_id_from_refs(refs: list[str] | None) -> str:
+    """W20 B02：从 material_refs 解析 lesson_id（约定 "lesson:{id}" 或裸 id，
+    取首个有效项；无有效项返回空串，由图内诚实失败）。"""
+    for ref in refs or []:
+        ref = (ref or "").strip()
+        if ref.startswith("lesson:"):
+            ref = ref[len("lesson:") :].strip()
+        if ref:
+            return ref
+    return ""
 
 
 def _interrupt_reasons(pending_tasks: list) -> set[str]:

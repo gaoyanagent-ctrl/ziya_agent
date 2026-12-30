@@ -326,6 +326,7 @@ class SqlTaskRepository:
             created_at=row.created_at,
             updated_at=row.updated_at,
             pending_input=row.pending_input,
+            material_refs=list(row.material_refs or []),
         )
 
     def _apply(self, row: TaskRow, task: TaskRecord) -> None:
@@ -339,6 +340,7 @@ class SqlTaskRepository:
         row.available_at = task.available_at
         row.parent_id = uuid.UUID(task.parent_id) if task.parent_id else None
         row.pending_input = task.pending_input
+        row.material_refs = list(task.material_refs)
         row.updated_at = task.updated_at
 
     async def add(self, task: TaskRecord) -> None:

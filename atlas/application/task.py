@@ -326,6 +326,8 @@ class TaskService:
             parent_id=parent_id,
             created_at=now,
             updated_at=now,
+            # B02（W20 第二轮）：材料引用持久化（learn 任务 Worker 分派时解析 lesson_id）
+            material_refs=[str(ref) for ref in (body.get("material_refs") or [])],
         )
         await self._tasks.add(task)
         run = RunRecord(

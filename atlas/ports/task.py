@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
@@ -41,6 +41,8 @@ class TaskRecord:
     last_seq: int = 0  # 由服务层从事件表取数填充，不持久化
     # A02：reply 命令提交的输入内容（WAITING_INPUT 等待期间暂存，Worker 恢复时消费一次后清空）
     pending_input: str | None = None
+    # B02（W20 第二轮）：材料引用（learn 任务 "lesson:{id}" 或裸 lesson id；Worker 解析 lesson_id）
+    material_refs: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

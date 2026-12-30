@@ -283,6 +283,8 @@ class TaskRow(Base):
     )
     # A02：reply 输入暂存列（Worker 恢复消费一次后清空）
     pending_input: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    # B02（W20 第二轮）：任务材料引用列表（learn 任务 "lesson:{id}" 或裸 id）
+    material_refs: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
