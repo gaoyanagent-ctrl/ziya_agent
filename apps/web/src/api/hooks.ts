@@ -94,6 +94,8 @@ export function useTaskCommand(taskId: string) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["tasks"] });
       queryClient.invalidateQueries({ queryKey: ["task", taskId] });
+      // B01：命令可能改变操作账本（逐笔核查），同步刷新账本查询
+      queryClient.invalidateQueries({ queryKey: ["operations", taskId] });
     },
   });
 }

@@ -84,6 +84,12 @@
             "title": "Input Ref",
             "type": "string"
           },
+          "op_key": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Op Key",
+            "type": "string"
+          },
           "resolution": {
             "anyOf": [
               {

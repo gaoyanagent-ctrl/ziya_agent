@@ -2,11 +2,12 @@
  * 自动刷新最新内容）+ 审批面板（W05）+ SSE 事件流（缺口补史计数）。
  *
  * A01：核查命令必须给出明确结论与有效证据；不再自动填入占位文本「（无）」。
- * A02：回复命令按 Atlas-02 §6 发送 input_ref；命令体使用契约类型，移除强制转换。 */
+ * A02：回复命令按 Atlas-02 §6 发送 input_ref；命令体使用契约类型，移除强制转换。
+ * B01：核查须逐笔选择目标操作（op_key），账本列出全部 UNKNOWN 待核查操作。 */
 
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { useTask, useTaskCommand, useTaskEvents } from '../api/hooks';
+import { useOperations, useTask, useTaskCommand, useTaskEvents } from '../api/hooks';
 import { ApiClientError } from '../api/client';
 import type { CommandRequest } from '../api/types';
 import { StatusBadge } from '../components/StatusBadge';
@@ -47,9 +48,15 @@ export function TaskDetailPage() {
   const [resolution, setResolution] = useState<'' | ReconcileResolution>('');
   const [conflict, setConflict] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [targetOpKey, setTargetOpKey] = useState('');
 
   const snapshot = task.data;
   const version = snapshot?.version ?? 0;
+  const operations = useOperations(taskId);
+  // B01：账本中全部 UNKNOWN 操作逐笔列出，作为核查目标候选
+  const unknownOperations = (operations.data?.items ?? []).filter(
+    (item) => item.state === 'UNKNOWN',
+  );
 
   // 版本冲突：展示提示并刷新查询缓存，确保用户看到最新内容。
   useEffect(() => {
@@ -59,6 +66,13 @@ export function TaskDetailPage() {
     }
   }, [command.isError, command.error, task]);
 
+  // B01：所选目标笔已不在待核查列表（例如已被其他设备核查）时清空选择
+  useEffect(() => {
+    if (targetOpKey && !unknownOperations.some((item) => item.op_key === targetOpKey)) {
+      setTargetOpKey('');
+    }
+  }, [targetOpKey, unknownOperations]);
+
   function sendAction(action: string) {
     setLocalError(null);
     if (!isTaskAction(action)) {
@@ -67,7 +81,7 @@ export function TaskDetailPage() {
     }
     // 契约中 evidence/input_ref 带默认值（openapi-typescript 标记为必填），
     // 此处显式初始化空串，按命令类型覆写。
-    const body: CommandRequest = { action, evidence: '', input_ref: '' };
+    const body: CommandRequest = { action, evidence: '', input_ref: '', op_key: '' };
     if (action === 'reconcile') {
       // A01：明确结论 + 有效证据缺一不可，前端先行拦截（后端同样校验）
       if (!resolution) {
@@ -78,8 +92,14 @@ export function TaskDetailPage() {
         setLocalError('核查必须附带有效证据');
         return;
       }
+      // B01：账本存在多笔待核查操作时，必须选定目标笔
+      if (unknownOperations.length > 0 && !targetOpKey) {
+        setLocalError('账本存在待核查操作，请先选择核查目标笔');
+        return;
+      }
       body.resolution = resolution;
       body.evidence = evidence;
+      body.op_key = targetOpKey;
     }
     if (action === 'reply') {
       // A02：回复内容经 input_ref 字段提交（Atlas-02 §6）
@@ -146,19 +166,45 @@ export function TaskDetailPage() {
             {availableActions.includes('reconcile') || availableActions.includes('reply') ? (
               <div className="row" style={{ marginTop: 12 }}>
                 {availableActions.includes('reconcile') ? (
-                  <label htmlFor="resolution">
-                    核查结论
-                    <select
-                      id="resolution"
-                      value={resolution}
-                      onChange={(e) => setResolution(e.target.value as '' | ReconcileResolution)}
-                      style={{ marginLeft: 8 }}
-                    >
-                      <option value="">请选择…</option>
-                      <option value="succeeded">下游已成功（恢复任务）</option>
-                      <option value="not_executed">确认未执行（取消任务）</option>
-                    </select>
-                  </label>
+                  <>
+                    <div style={{ marginBottom: 8 }}>
+                      <p className="muted" style={{ margin: '0 0 4px' }}>
+                        待核查操作（{unknownOperations.length} 笔）：
+                      </p>
+                      {unknownOperations.length === 0 ? (
+                        <p className="muted" style={{ margin: 0 }}>
+                          账本无 UNKNOWN 操作，核查按任务级处理。
+                        </p>
+                      ) : (
+                        unknownOperations.map((item) => (
+                          <label key={item.op_key} style={{ display: 'block', margin: '2px 0' }}>
+                            <input
+                              type="radio"
+                              name="reconcile-target"
+                              value={item.op_key}
+                              checked={targetOpKey === item.op_key}
+                              onChange={() => setTargetOpKey(item.op_key)}
+                            />{' '}
+                            {item.tool} / {item.logical_step}
+                            <span className="muted">（{item.op_key}）</span>
+                          </label>
+                        ))
+                      )}
+                    </div>
+                    <label htmlFor="resolution">
+                      核查结论
+                      <select
+                        id="resolution"
+                        value={resolution}
+                        onChange={(e) => setResolution(e.target.value as '' | ReconcileResolution)}
+                        style={{ marginLeft: 8 }}
+                      >
+                        <option value="">请选择…</option>
+                        <option value="succeeded">下游已成功（恢复任务）</option>
+                        <option value="not_executed">确认未执行（取消任务）</option>
+                      </select>
+                    </label>
+                  </>
                 ) : null}
                 <label htmlFor="evidence" style={{ display: 'block', marginTop: 8 }}>
                   {availableActions.includes('reconcile') ? '核查证据' : '回复内容'}（必填）

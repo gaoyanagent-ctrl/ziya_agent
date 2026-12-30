@@ -764,6 +764,11 @@ export interface components {
              * @default
              */
             input_ref: string;
+            /**
+             * Op Key
+             * @default
+             */
+            op_key: string;
             /** Resolution */
             resolution?: ("succeeded" | "not_executed") | null;
         };
