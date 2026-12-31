@@ -343,7 +343,18 @@ class TaskService:
             updated_at=now,
         )
         await self._runs.add(run)
-        await self._append_event(task, "task.created", trace_id=trace_id)
+        # 记录本次公开调研的明确授权。历史任务及重跑任务不自动继承。
+        public_search = (
+            task.kind == "research"
+            and task.privacy == "public"
+            and "web.public.read" in (body.get("requested_scopes") or [])
+        )
+        await self._append_event(
+            task,
+            "task.created",
+            trace_id=trace_id,
+            extra={"public_search": True} if public_search else None,
+        )
         response = self._creation_response(task)
 
         record = IdempotencyRecord(

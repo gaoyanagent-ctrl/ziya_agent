@@ -20,6 +20,7 @@ export function TasksPage() {
   const tasks = useTasks();
   const createTask = useCreateTask();
   const [kind, setKind] = useState('research');
+  const [publicSearch, setPublicSearch] = useState(false);
   const [goal, setGoal] = useState('');
   const [projectId, setProjectId] = useState('');
   const [extraItems, setExtraItems] = useState<TaskListItem[]>([]);
@@ -31,6 +32,11 @@ export function TasksPage() {
   function onSubmit(event: FormEvent) {
     event.preventDefault();
     const body: Record<string, unknown> = { kind, goal };
+    if (kind === 'research' && publicSearch) {
+      body['privacy'] = 'public';
+      body['requested_scopes'] = ['web.public.read'];
+      setPublicSearch(false);
+    }
     if (projectId) body['project_id'] = projectId;
     createTask.mutate(body as never);
     setGoal('');
@@ -59,7 +65,7 @@ export function TasksPage() {
           <div className="row inline">
             <div className="row" style={{ flex: 1 }}>
               <label htmlFor="kind">类型</label>
-              <select id="kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+              <select id="kind" value={kind} onChange={(e) => { setKind(e.target.value); setPublicSearch(false); }}>
                 {Object.entries(KIND_LABELS).map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
@@ -78,6 +84,13 @@ export function TasksPage() {
               />
             </div>
           </div>
+          {kind === 'research' && (
+            <label>
+              <input type="checkbox" checked={publicSearch}
+                onChange={(e) => setPublicSearch(e.target.checked)} />
+              允许本次公开联网搜索（目标原文会发送给搜索引擎，请勿填写私密内容）
+            </label>
+          )}
           <div className="row">
             <label htmlFor="project">项目 ID（可选，留空进个人收件箱；构建类必填）</label>
             <input

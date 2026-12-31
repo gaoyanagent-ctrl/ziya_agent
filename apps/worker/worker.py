@@ -133,6 +133,8 @@ class AtlasWorker:
         routing_log_path: str = "var/model-routing-log.jsonl",
         research_service_factory: ResearchServiceFactory | None = None,
         research_recordings_path: str = "",
+        agent_search_url: str = "",
+        agent_search_token_file: str = "",
     ):
         self._factory = factory
         self._chat_gateway_factory = chat_gateway_factory
@@ -140,6 +142,8 @@ class AtlasWorker:
         self._routing_log_path = routing_log_path
         self._research_service_factory = research_service_factory
         self._research_recordings_path = research_recordings_path
+        self._agent_search_url = agent_search_url
+        self._agent_search_token_file = agent_search_token_file
         self._database_url = database_url
         self._clock = clock or SystemClock()
         self._config = config or WorkerConfig()
@@ -203,15 +207,8 @@ class AtlasWorker:
         )
         return gateway, frozenset(spec.domain for spec in usable)
 
-    async def _assemble_research_service(self, db: Session):
-        """W18：装配调研服务（搜索源 + 真实 HTTP 抓取 + 出口守卫）。
-
-        搜索源策略（诚实纪律，issue #7）：配置了录制夹具路径 →
-        RecordedSearchSource（simulated=True 如实标记）；未配置 →
-        UnavailableSearchSource（SEARCH_UNAVAILABLE 诚实失败，绝不以
-        模型常识冒充搜索结果）。抓取走真实 HTTP（DNS 出口守卫拦截
-        回环/内网/元数据）。测试经 research_service_factory 注入替身。
-        """
+    async def _assemble_research_service(self, db: Session, claim: LeaseClaim):
+        """真实搜索只允许本次明确授权的公开调研，旧任务缺授权时拒绝外发。"""
         if self._research_service_factory is not None:
             return await self._research_service_factory(db)
         from atlas.adapters.research.http_fetch import HttpFetchAdapter
@@ -223,7 +220,24 @@ class AtlasWorker:
         from atlas.application.research import ResearchService
 
         search: Any
-        if self._research_recordings_path:
+        if self._agent_search_url or self._agent_search_token_file:
+            from atlas.adapters.research.agent_search import AgentSearchSource
+
+            first = await SqlTaskEventRepository(db).list_after(claim.task.id, 0, limit=1)
+            db.rollback()  # 不跨网络调用保留读事务
+            allowed = (
+                claim.task.kind == "research"
+                and claim.task.privacy == "public"
+                and first
+                and first[0].type == "task.created"
+                and first[0].payload.get("public_search") is True
+            )
+            search = (
+                AgentSearchSource(self._agent_search_url, self._agent_search_token_file)
+                if allowed
+                else UnavailableSearchSource()
+            )
+        elif self._research_recordings_path:
             try:
                 search = RecordedSearchSource.from_file(self._research_recordings_path)
             except (OSError, ValueError):
@@ -509,7 +523,7 @@ class AtlasWorker:
             self._checkpointer = await make_checkpointer(self._database_url)
         if claim.run.graph_version == RESEARCH_GRAPH_VERSION:
             # W18：调研子图（服务注入式构建器，签名与主图不同）
-            service = await self._assemble_research_service(db)
+            service = await self._assemble_research_service(db, claim)
             graph = build_research_graph(
                 service,
                 checkpointer=self._checkpointer,
@@ -937,6 +951,8 @@ def build_worker(
         providers_config=settings.model_providers_config,
         routing_log_path=settings.model_routing_log_path,
         research_recordings_path=settings.research_recordings_path,
+        agent_search_url=settings.agent_search_url,
+        agent_search_token_file=settings.agent_search_token_file,
     )
     return worker
 
