@@ -26,6 +26,7 @@ const composerSchema = z.object({
   kind: z.enum(['chat', 'research', 'knowledge', 'build', 'learn']),
   privacy: z.enum(['private', 'public']),
   project_id: z.string(),
+  public_search: z.boolean(),
 });
 type ComposerForm = z.infer<typeof composerSchema>;
 
@@ -51,10 +52,17 @@ export function ChatPage() {
   const {
     register,
     handleSubmit,
+    watch,
     formState: { errors },
   } = useForm<ComposerForm>({
     resolver: zodResolver(composerSchema),
-    defaultValues: { goal: '', kind: 'chat', privacy: 'private', project_id: '' },
+    defaultValues: {
+      goal: '',
+      kind: 'chat',
+      privacy: 'private',
+      project_id: '',
+      public_search: false,
+    },
   });
 
   const messages = conversation.data?.messages ?? [];
@@ -103,6 +111,10 @@ export function ChatPage() {
     if (values.project_id) body['project_id'] = values.project_id;
     // W19：对话跟进——处于会话中且本轮为 chat 时，以 conversation_id 挂到根任务
     if (values.kind === 'chat' && conversationId) body['conversation_id'] = conversationId;
+    // W20：对话联网搜索同意——勾选即显式授权 web.public.read（仅 chat）
+    if (values.kind === 'chat' && values.public_search) {
+      body['requested_scopes'] = ['web.public.read'];
+    }
     createTask.mutate(body as never, {
       onSuccess: (task) => {
         if (values.kind === 'chat') {
@@ -243,6 +255,14 @@ export function ChatPage() {
               <input type="radio" value="public" {...register('privacy')} /> 公开（public）
             </label>
           </fieldset>
+          {watch('kind') === 'chat' ? (
+            <div className="row">
+              <label className="radio-row">
+                <input type="checkbox" {...register('public_search')} /> 允许本次对话联网搜索
+                （最新消息会发送给搜索引擎，请勿填写私密内容）
+              </label>
+            </div>
+          ) : null}
           <div className="row">
             <label htmlFor="chat-attach">附件（可选，先上传后随任务引用）</label>
             <input id="chat-attach" type="file" disabled={uploading} onChange={onPickFile} />

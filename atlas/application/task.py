@@ -343,11 +343,11 @@ class TaskService:
             updated_at=now,
         )
         await self._runs.add(run)
-        # 记录本次公开调研的明确授权。历史任务及重跑任务不自动继承。
-        public_search = (
-            task.kind == "research"
-            and task.privacy == "public"
-            and "web.public.read" in (body.get("requested_scopes") or [])
+        # 记录本次联网搜索的明确授权，历史任务及重跑任务不自动继承：
+        # research 需公开隐私 + 显式 scope；chat 仅需显式 scope（对话页勾选，
+        # 页面明示消息原文会发送给搜索引擎）。Worker 分派时校验该事件。
+        public_search = "web.public.read" in (body.get("requested_scopes") or []) and (
+            task.kind == "chat" or (task.kind == "research" and task.privacy == "public")
         )
         await self._append_event(
             task,

@@ -77,4 +77,52 @@ describe('ChatPage', () => {
     expect(body?.['kind']).toBe('chat');
     expect(body?.['goal']).toBe('我刚才问了什么？');
   });
+
+  it('勾选联网搜索后提交携带 web.public.read 授权（W20）', async () => {
+    const user = userEvent.setup();
+    const { server } = await import('../mocks/server');
+    const { http, HttpResponse } = await import('msw');
+    const { taskFixture } = await import('../mocks/handlers');
+    let body: Record<string, unknown> | null = null;
+    server.use(
+      http.post('/api/v1/tasks', async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ ...taskFixture, status: 'QUEUED' }, { status: 202 });
+      }),
+    );
+    renderPage(<ChatPage />, '/chat');
+
+    await user.type(screen.getByLabelText('目标'), '帮我查一下今天的新闻');
+    await user.click(screen.getByLabelText(/允许本次对话联网搜索/));
+    await user.click(screen.getByRole('button', { name: '提交任务' }));
+
+    await waitFor(() => {
+      expect(body).not.toBeNull();
+    });
+    expect(body?.['requested_scopes']).toEqual(['web.public.read']);
+    expect(body?.['kind']).toBe('chat');
+  });
+
+  it('未勾选联网搜索时不携带 requested_scopes（W20）', async () => {
+    const user = userEvent.setup();
+    const { server } = await import('../mocks/server');
+    const { http, HttpResponse } = await import('msw');
+    const { taskFixture } = await import('../mocks/handlers');
+    let body: Record<string, unknown> | null = null;
+    server.use(
+      http.post('/api/v1/tasks', async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ ...taskFixture, status: 'QUEUED' }, { status: 202 });
+      }),
+    );
+    renderPage(<ChatPage />, '/chat');
+
+    await user.type(screen.getByLabelText('目标'), '帮我写一首诗');
+    await user.click(screen.getByRole('button', { name: '提交任务' }));
+
+    await waitFor(() => {
+      expect(body).not.toBeNull();
+    });
+    expect(body?.['requested_scopes']).toBeUndefined();
+  });
 });

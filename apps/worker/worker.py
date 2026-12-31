@@ -66,7 +66,7 @@ from atlas.domain.policy import (
 )
 from atlas.domain.task import TaskStatus
 from atlas.graphs import registry
-from atlas.graphs.chat import CHAT_GRAPH_VERSION, W19_CHAT_GRAPH_VERSION
+from atlas.graphs.chat import CHAT_GRAPH_VERSION, W19_CHAT_GRAPH_VERSION, W20_CHAT_GRAPH_VERSION
 from atlas.graphs.chat import register_default as register_chat_default
 from atlas.graphs.checkpoints import make_checkpointer
 from atlas.graphs.graph import register_default
@@ -291,7 +291,7 @@ class AtlasWorker:
                 graph_version=GRAPH_VERSION,
                 kind_graph_versions={
                     # W19：chat → w19-chat 多轮对话图（w17-chat 保留供旧运行恢复）
-                    "chat": W19_CHAT_GRAPH_VERSION,
+                    "chat": W20_CHAT_GRAPH_VERSION,
                     "research": RESEARCH_GRAPH_VERSION,
                     # W20 B02：learn → w14-learn 学习图（续答消费链路）
                     "learn": LEARN_GRAPH_VERSION,
@@ -512,12 +512,34 @@ class AtlasWorker:
             execute_approved=execute_approved,
         )
 
-        if claim.run.graph_version in (CHAT_GRAPH_VERSION, W19_CHAT_GRAPH_VERSION):
+        if claim.run.graph_version in (
+            CHAT_GRAPH_VERSION,
+            W19_CHAT_GRAPH_VERSION,
+            W20_CHAT_GRAPH_VERSION,
+        ):
             chat_gateway, chat_allowed = await self._assemble_chat_gateway(
                 db, str(claim.task.owner_id)
             )
             runtime.chat_gateway = chat_gateway
             runtime.chat_allowed_targets = chat_allowed
+            if claim.run.graph_version == W20_CHAT_GRAPH_VERSION:
+                # W20：同意门禁联网搜索——task.created 明确记录 public_search 才注入搜索源
+                first = await SqlTaskEventRepository(db).list_after(claim.task.id, 0, limit=1)
+                db.rollback()  # 不跨网络调用保留读事务
+                consented = (
+                    bool(first)
+                    and first[0].type == "task.created"
+                    and first[0].payload.get("public_search") is True
+                )
+                if consented and (self._agent_search_url or self._agent_search_token_file):
+                    from atlas.adapters.research.agent_search import AgentSearchSource
+                    from atlas.adapters.research.http_fetch import HttpFetchAdapter
+                    from atlas.adapters.research.resolver import SystemResolver
+
+                    runtime.chat_search_source = AgentSearchSource(
+                        self._agent_search_url, self._agent_search_token_file
+                    )
+                    runtime.chat_search_fetch = HttpFetchAdapter(resolver=SystemResolver())
 
         if self._checkpointer is None:
             self._checkpointer = await make_checkpointer(self._database_url)
@@ -552,7 +574,7 @@ class AtlasWorker:
                 graph_version=claim.run.graph_version,
                 limits=self._limits,
             )
-        if claim.run.graph_version == W19_CHAT_GRAPH_VERSION:
+        if claim.run.graph_version in (W19_CHAT_GRAPH_VERSION, W20_CHAT_GRAPH_VERSION):
             # W19：会话线程——thread_id = 对话根 id（parent_id 指向根，否则本任务即根）；
             # 同一对话的后续轮次共享检查点线程，历史自然持久
             config = _thread_config(claim.task.parent_id or claim.task.id)
@@ -563,7 +585,10 @@ class AtlasWorker:
         heartbeat_task = asyncio.create_task(self._heartbeat_loop(claim, heavy_held))
         try:
             state_snapshot = await graph.aget_state(config)
-            if claim.run.graph_version == W19_CHAT_GRAPH_VERSION and claim.run.epoch == 1:
+            if (
+                claim.run.graph_version in (W19_CHAT_GRAPH_VERSION, W20_CHAT_GRAPH_VERSION)
+                and claim.run.epoch == 1
+            ):
                 # W19 新一轮：历史 = 检查点历史 + 本轮用户消息
                 values = state_snapshot.values or {}
                 history = [dict(item) for item in (values.get("history") or [])]

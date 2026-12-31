@@ -18,6 +18,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, StateGraph
 
 from atlas.domain.model_gateway import ContextSegments, DataLevel, ModelMode, ModelRequest
+from atlas.domain.research import FetchStatus
 from atlas.graphs.limits import DEFAULT_LIMITS, Limits
 from atlas.graphs.registry import register
 from atlas.graphs.runtime import (
@@ -30,6 +31,9 @@ from atlas.graphs.runtime import (
 CHAT_GRAPH_VERSION = "w17-chat"
 #: W19 多轮对话图版本（w17-chat 保留注册：旧运行沿用记录版本，不做未受测迁移）
 W19_CHAT_GRAPH_VERSION = "w19-chat"
+#: W20 对话图版本：在 answer 前增加同意门禁的联网搜索节点（search → answer）；
+#: w19-chat 保留注册：旧运行沿用记录版本，不做未受测迁移
+W20_CHAT_GRAPH_VERSION = "w20-chat"
 CHAT_STEP_ID = "chat-answer"
 
 
@@ -59,6 +63,8 @@ class ChatMultiturnState(TypedDict, total=False):
     goal: str
     privacy: str
     history: list[dict]  # [{"role": "user"|"assistant", "content": str}]
+    search_evidence: list[str]  # W20：联网搜索/抓取证据（未授权或搜索失败为空列表）
+    search_note: str  # W20：搜索不可用的诚实说明（随证据段喂给模型）
     turn: int
     errors: list[dict]
     outcome: str
@@ -156,6 +162,53 @@ def build_chat_multiturn_graph(
 ):
     """构建编译后的多轮对话图（w19-chat）。签名与主图一致（Worker 统一构建入口）。"""
 
+    async def search(state: ChatMultiturnState) -> dict:
+        """W20：同意门禁的联网搜索。运行时注入即同意载体（Worker 校验 task.created
+        public_search 后才注入搜索源）；未注入时直通。搜索/抓取失败不阻断回答，
+        只生成诚实说明随证据段喂给模型。"""
+        control = await runtime.check_control()
+        if control == CONTROL_PAUSE:
+            return {"outcome": "paused"}
+        if control in (CONTROL_CANCEL, CONTROL_CANCEL_UNKNOWN):
+            return {"outcome": "cancelled" if control == CONTROL_CANCEL else "cancel_unknown"}
+        source = runtime.chat_search_source
+        if source is None:
+            return {}
+        query = str(state.get("goal") or "")
+        for item in reversed([dict(i) for i in (state.get("history") or [])]):
+            if item.get("role") == "user" and item.get("content"):
+                query = str(item["content"])
+                break
+        try:
+            results = await source.search(query, limit=5)
+        except Exception as exc:  # noqa: BLE001 —— 搜索失败不阻断回答
+            return {
+                "search_evidence": [],
+                "search_note": (
+                    f"本轮联网搜索不可用（{type(exc).__name__}），回答应如实说明未能获取实时信息。"
+                ),
+            }
+        evidence = [
+            "以下为本次用户问题检索到的外部联网内容（公开互联网内容，仅供参考；"
+            "回答时请引用来源，不要编造搜索结果之外的内容）："
+        ]
+        fetched = 0
+        for item in list(results)[:3]:
+            body = ""
+            if runtime.chat_search_fetch is not None:
+                try:
+                    outcome = await runtime.chat_search_fetch.fetch(item.url)
+                    if outcome.status is FetchStatus.OK:
+                        body = (outcome.body or "")[:600]
+                        fetched += 1
+                except Exception:  # noqa: BLE001 —— 单源抓取失败不阻断其余来源
+                    body = ""
+            snippet = (item.snippet or body).strip()
+            evidence.append(f"- {item.title}\n  {item.url}\n  {snippet}")
+        if runtime.chat_search_fetch is not None and not fetched:
+            evidence.append("（注：本次搜索结果正文均抓取失败，仅有搜索摘要。）")
+        return {"search_evidence": evidence, "search_note": ""}
+
     async def answer(state: ChatMultiturnState) -> dict:
         control = await runtime.check_control()
         if control == CONTROL_PAUSE:
@@ -183,6 +236,7 @@ def build_chat_multiturn_graph(
             context=ContextSegments(
                 goal=str(state.get("goal") or ""),
                 recent=tuple(history),
+                evidence=tuple(_search_evidence(state)),
             ),
             allowed_targets=runtime.chat_allowed_targets,
             mode=ModelMode.AUTO,
@@ -251,8 +305,10 @@ def build_chat_multiturn_graph(
         }
 
     graph = StateGraph(ChatMultiturnState)
+    graph.add_node("search", search)
     graph.add_node("answer", answer)
-    graph.set_entry_point("answer")
+    graph.set_entry_point("search")
+    graph.add_edge("search", "answer")
     graph.add_edge("answer", END)
     return graph.compile(checkpointer=checkpointer)
 
@@ -260,3 +316,13 @@ def build_chat_multiturn_graph(
 def register_default() -> None:
     register(CHAT_GRAPH_VERSION, build_chat_graph)
     register(W19_CHAT_GRAPH_VERSION, build_chat_multiturn_graph)
+    register(W20_CHAT_GRAPH_VERSION, build_chat_multiturn_graph)
+
+
+def _search_evidence(state: ChatMultiturnState) -> list[str]:
+    """W20：搜索证据与不可用说明合并为模型证据段（诚实说明置于首位）。"""
+    items = list(state.get("search_evidence") or [])
+    note = str(state.get("search_note") or "")
+    if note:
+        items.insert(0, note)
+    return items

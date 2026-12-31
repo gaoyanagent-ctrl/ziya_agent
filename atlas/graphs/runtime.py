@@ -48,6 +48,11 @@ class GraphRuntime:
     chat_gateway: Any = None
     #: chat 出站获准目标域名（供应商域并集；空集 = 网关默认拒绝）
     chat_allowed_targets: frozenset[str] = frozenset()
+    #: W20 对话图联网搜索源：Worker 校验同意（task.created public_search）后注入；
+    #: None = 本轮不搜索（搜索节点直通）
+    chat_search_source: Any = None
+    #: W20 对话图搜索结果正文抓取器（HttpFetchAdapter 契约；None = 仅用搜索摘要）
+    chat_search_fetch: Any = None
 
 
 async def _always(value: Any) -> Any:
