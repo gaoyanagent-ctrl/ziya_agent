@@ -20,10 +20,18 @@ import type {
   TaskSnapshot,
 } from "./types";
 
+/** Worker 仍在推进的非终态：存在此类任务时 2.5s 轮询刷新（与 useConversation 同节奏），
+ * 全部终态后自动停止；创建/命令等本地变更仍走即时失效刷新。 */
+const ACTIVE_TASK_STATUSES = new Set(["QUEUED", "RUNNING"]);
+
 export function useTasks() {
   return useQuery({
     queryKey: ["tasks"],
     queryFn: () => apiRequest<TaskListResponse>("/api/v1/tasks?limit=50"),
+    refetchInterval: (query) =>
+      query.state.data?.items.some((task) => ACTIVE_TASK_STATUSES.has(task.status))
+        ? 2500
+        : false,
   });
 }
 
@@ -31,6 +39,8 @@ export function useTask(taskId: string) {
   return useQuery({
     queryKey: ["task", taskId],
     queryFn: () => apiRequest<TaskSnapshot>("/api/v1/tasks/" + encodeURIComponent(taskId)),
+    refetchInterval: (query) =>
+      ACTIVE_TASK_STATUSES.has(query.state.data?.status ?? "") ? 2500 : false,
   });
 }
 

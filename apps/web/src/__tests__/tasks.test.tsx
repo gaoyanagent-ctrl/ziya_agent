@@ -1,8 +1,11 @@
 /* 任务列表与创建组件测试（MSW 模拟后端）。 */
 
+import { HttpResponse, http } from "msw";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TasksPage } from "../pages/TasksPage";
+import { taskFixture } from "../mocks/handlers";
+import { server } from "../mocks/server";
 import { renderPage } from "./helpers";
 
 describe("TasksPage", () => {
@@ -29,5 +32,19 @@ describe("TasksPage", () => {
       expect(screen.getByLabelText("目标")).toHaveValue("");
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("存在活动任务时列表按 2.5s 轮询刷新状态", async () => {
+    let calls = 0;
+    server.use(
+      http.get("/api/v1/tasks", () => {
+        calls += 1;
+        return HttpResponse.json({ items: [taskFixture], next_cursor: null });
+      })
+    );
+    renderPage(<TasksPage />, "/");
+    await waitFor(() => expect(calls).toBe(1), { timeout: 3000 });
+    // 活动态（QUEUED）触发 2.5s 轮询：真实定时器下等到第二次请求
+    await waitFor(() => expect(calls).toBeGreaterThanOrEqual(2), { timeout: 8000, interval: 200 });
   });
 });
