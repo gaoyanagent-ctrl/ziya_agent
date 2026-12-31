@@ -18,7 +18,8 @@ case "${1:-help}" in
       echo "API 已启动：http://127.0.0.1:$API_PORT（日志 var/atlas-api.log）"
     fi
     if ! is_running "apps.worker.worker"; then
-      setsid nohup uv run python -m apps.worker.worker >> var/atlas-worker.log 2>&1 < /dev/null &
+      # W20 增补：调研查询 LLM 关键词化改写（对话路径 w20-chat 内置，无需开关）
+      setsid nohup env ATLAS_RESEARCH_QUERY_REWRITE=1 uv run python -m apps.worker.worker >> var/atlas-worker.log 2>&1 < /dev/null &
       echo "Worker 已启动（常驻循环，日志 var/atlas-worker.log）"
     fi
     # A06 修复：调度 Worker 纳入开发服务管理（常驻循环，15s 扫描间隔）

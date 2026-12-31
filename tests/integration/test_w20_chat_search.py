@@ -25,7 +25,7 @@ from sqlalchemy.orm import sessionmaker
 
 from apps.worker.worker import AtlasWorker, WorkerConfig
 from atlas.adapters.research.agent_search import AgentSearchSource
-from atlas.domain.model_gateway import StreamChunk
+from atlas.domain.model_gateway import ModelResult, StreamChunk
 from tests.integration.conftest import ADMIN_LOGIN, ADMIN_PASSWORD, TEST_DB_URL
 
 pytestmark = pytest.mark.integration
@@ -160,3 +160,92 @@ class TestW20ChatSearchConsent:
         # 未同意：搜索源不注入，搜索不发生，模型证据段为空
         assert queries == []
         assert gateway.requests[0].context.evidence == ()
+
+
+RESEARCH_GOAL = "帮我看看北京故宫博物院的参观信息"
+RESEARCH_QUERIES = '["北京 故宫博物院 参观", "故宫 开放时间"]'
+
+
+class FakeRewriteGateway:
+    """调研改写网关替身：generate 返回关键词查询 JSON。"""
+
+    def __init__(self, queries_json: str = RESEARCH_QUERIES):
+        self.queries_json = queries_json
+
+    async def generate(self, request):
+        return ModelResult(
+            request_id=request.request_id,
+            provider="spark-fake",
+            model_id="emerald",
+            text=self.queries_json,
+            finish_reason="stop",
+        )
+
+
+def _make_research_worker(gateway, *, rewrite: bool) -> AtlasWorker:
+    engine = create_engine(TEST_DB_URL)
+    factory = sessionmaker(engine)
+
+    async def fake_factory(db, owner_id):
+        return gateway, frozenset()
+
+    return AtlasWorker(
+        factory=factory,
+        database_url=TEST_DB_URL,
+        config=WorkerConfig(worker_id="w20-research-rewrite-test", research_query_rewrite=rewrite),
+        chat_gateway_factory=fake_factory,
+        agent_search_url="http://127.0.0.1:9",
+        agent_search_token_file="unused-token-file",
+    )
+
+
+class TestW20ResearchQueryRewrite:
+    def test_调研查询改写开关开启时关键词化搜索(
+        self, client, seeded_admin, truncate_tables, monkeypatch
+    ):
+        queries: list[str] = []
+
+        async def capture(self, query, *, limit):
+            queries.append(query)
+            return []  # 空结果：不触发抓取，无外网依赖
+
+        monkeypatch.setattr(AgentSearchSource, "search", capture)
+        engine = create_engine(TEST_DB_URL)
+        task_id = _create_task(
+            client,
+            _login(client),
+            kind="research",
+            goal=RESEARCH_GOAL,
+            privacy="public",
+            requested_scopes=["web.public.read"],
+        )
+
+        outcome = asyncio.run(_make_research_worker(FakeRewriteGateway(), rewrite=True).run_once())
+        # 空结果 → 诚实失败（不生成成功结论），但搜索查询已被关键词化
+        assert outcome == "failed:RESEARCH_NO_RESULTS"
+        assert queries == ["北京 故宫博物院 参观"]  # 改写首条；调研管道单查询语义
+        assert RESEARCH_GOAL not in queries
+
+    def test_调研查询改写开关关闭时保持原始查询(
+        self, client, seeded_admin, truncate_tables, monkeypatch
+    ):
+        queries: list[str] = []
+
+        async def capture(self, query, *, limit):
+            queries.append(query)
+            return []
+
+        monkeypatch.setattr(AgentSearchSource, "search", capture)
+        engine = create_engine(TEST_DB_URL)
+        _create_task(
+            client,
+            _login(client),
+            kind="research",
+            goal=RESEARCH_GOAL,
+            privacy="public",
+            requested_scopes=["web.public.read"],
+        )
+
+        outcome = asyncio.run(_make_research_worker(FakeRewriteGateway(), rewrite=False).run_once())
+        assert outcome == "failed:RESEARCH_NO_RESULTS"
+        assert queries == [RESEARCH_GOAL]  # 开关关闭：原始查询直达搜索

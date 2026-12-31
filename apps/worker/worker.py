@@ -73,6 +73,7 @@ from atlas.graphs.graph import register_default
 from atlas.graphs.learning import LEARN_GRAPH_VERSION, build_learn_graph
 from atlas.graphs.limits import DEFAULT_LIMITS, Limits
 from atlas.graphs.planning import derive_plan
+from atlas.graphs.query_rewrite import rewrite_search_queries
 from atlas.graphs.research import RESEARCH_GRAPH_VERSION, build_research_graph
 from atlas.graphs.runtime import (
     CONTROL_CANCEL,
@@ -113,6 +114,9 @@ class WorkerConfig:
     # A03 修复：模拟工具（fake.* / w03-1 默认图）仅限测试模式显式开启；
     # 生产路径默认禁用，能力缺失时任务诚实失败而非生成模拟成功回执。
     allow_simulated_tools: bool = False
+    # W20 增补：调研查询 LLM 改写（口语目标关键词化）；默认关，部署显式开启，
+    # 测试路径不触网（关闭时调研图保持原始查询行为）
+    research_query_rewrite: bool = False
 
 
 def default_worker_id() -> str:
@@ -546,8 +550,34 @@ class AtlasWorker:
         if claim.run.graph_version == RESEARCH_GRAPH_VERSION:
             # W18：调研子图（服务注入式构建器，签名与主图不同）
             service = await self._assemble_research_service(db, claim)
+            query_rewriter = None
+            if self._config.research_query_rewrite:
+                # W20 增补：LLM 查询改写——复用对话网关（同策略与出站约束），
+                # 网关缺失时静默保持原始查询行为
+                rewrite_gateway, rewrite_allowed = await self._assemble_chat_gateway(
+                    db, str(claim.task.owner_id)
+                )
+                if rewrite_gateway is not None:
+                    rewrite_privacy = str(claim.task.privacy)
+                    rewrite_task_id = claim.task.id
+                    rewrite_run_id = claim.run.id
+                    rewrite_owner_id = str(claim.task.owner_id)
+
+                    async def research_rewriter(text: str) -> list[str]:
+                        return await rewrite_search_queries(
+                            rewrite_gateway,
+                            text,
+                            allowed_targets=rewrite_allowed,
+                            run_id=rewrite_run_id,
+                            owner_id=rewrite_owner_id,
+                            task_id=rewrite_task_id,
+                            privacy=rewrite_privacy,
+                        )
+
+                    query_rewriter = research_rewriter
             graph = build_research_graph(
                 service,
+                query_rewriter=query_rewriter,
                 checkpointer=self._checkpointer,
                 graph_version=claim.run.graph_version,
             )
@@ -995,6 +1025,12 @@ def main() -> None:
         default=os.environ.get("ATLAS_ALLOW_SIMULATED_TOOLS", "") == "1",
         help="测试模式：允许 fake.* 模拟工具（默认禁用，A03）",
     )
+    parser.add_argument(
+        "--research-query-rewrite",
+        action="store_true",
+        default=os.environ.get("ATLAS_RESEARCH_QUERY_REWRITE", "") == "1",
+        help="调研查询 LLM 关键词化改写（复用对话网关；默认禁用）",
+    )
     args = parser.parse_args()
     config = WorkerConfig(
         worker_id=args.worker_id,
@@ -1003,6 +1039,7 @@ def main() -> None:
         max_runs=args.max_runs,
         idle_exit_seconds=args.idle_exit,
         allow_simulated_tools=bool(args.allow_simulated),
+        research_query_rewrite=bool(args.research_query_rewrite),
     )
     worker = build_worker(config)
 

@@ -609,6 +609,13 @@ vite build / contract-check / ruff / mypy 全绿；运行库已迁移 0013，服
 
 ## 更新日志
 
+- 2026-12-31 搜索查询 LLM 改写交付（最佳实践落地）：新增 atlas/graphs/query_rewrite.py
+  （口语查询关键词化改写 + 严格 JSON 校验防 semantic drift + 失败降级原始查询兜底）；
+  w20-chat 搜索节点升级「改写 → 多查询检索 → 按 URL 去重合并 → 抓取前 3 条正文」，
+  附 chat-search 步骤事件可观测实际查询；调研图新增 query_rewriter 注入点
+  （ATLAS_RESEARCH_QUERY_REWRITE 开关，默认关、部署脚本开启）；单元 +24 / 集成 +2
+  （单元 498 / 集成 170 / web 68 全绿）；真实冒烟：口语查询改写为 3 条关键词查询，
+  检索结果从字典站垃圾改善为央视网/澎湃/头条等真实新闻信源
 - 2026-12-31 对话联网搜索交付：w20-chat 对话图（search → answer，同意门禁搜索节点）；
   对话页勾选「允许本次对话联网搜索」→ web.public.read scope → task.created 记录
   public_search → Worker 校验后注入搜索源（查询 = 最新消息原文，抓取前 3 条正文）；

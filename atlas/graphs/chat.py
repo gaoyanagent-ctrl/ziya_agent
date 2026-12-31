@@ -20,6 +20,7 @@ from langgraph.graph import END, StateGraph
 from atlas.domain.model_gateway import ContextSegments, DataLevel, ModelMode, ModelRequest
 from atlas.domain.research import FetchStatus
 from atlas.graphs.limits import DEFAULT_LIMITS, Limits
+from atlas.graphs.query_rewrite import rewrite_search_queries
 from atlas.graphs.registry import register
 from atlas.graphs.runtime import (
     CONTROL_CANCEL,
@@ -163,9 +164,9 @@ def build_chat_multiturn_graph(
     """构建编译后的多轮对话图（w19-chat）。签名与主图一致（Worker 统一构建入口）。"""
 
     async def search(state: ChatMultiturnState) -> dict:
-        """W20：同意门禁的联网搜索。运行时注入即同意载体（Worker 校验 task.created
-        public_search 后才注入搜索源）；未注入时直通。搜索/抓取失败不阻断回答，
-        只生成诚实说明随证据段喂给模型。"""
+        """W20：同意门禁的联网搜索（含 LLM 查询改写）。运行时注入即同意载体
+        （Worker 校验 task.created public_search 后才注入搜索源）；未注入时直通。
+        改写失败降级原始查询；搜索/抓取失败不阻断回答，只生成诚实说明随证据段喂给模型。"""
         control = await runtime.check_control()
         if control == CONTROL_PAUSE:
             return {"outcome": "paused"}
@@ -174,20 +175,60 @@ def build_chat_multiturn_graph(
         source = runtime.chat_search_source
         if source is None:
             return {}
-        query = str(state.get("goal") or "")
+        raw_query = str(state.get("goal") or "")
         for item in reversed([dict(i) for i in (state.get("history") or [])]):
             if item.get("role") == "user" and item.get("content"):
-                query = str(item["content"])
+                raw_query = str(item["content"])
                 break
-        try:
-            results = await source.search(query, limit=5)
-        except Exception as exc:  # noqa: BLE001 —— 搜索失败不阻断回答
+        # 最佳实践：口语化查询先经 LLM 关键词化改写（失败降级原始查询，不阻断）
+        queries = await rewrite_search_queries(
+            runtime.chat_gateway,
+            raw_query,
+            allowed_targets=runtime.chat_allowed_targets,
+            run_id=str(state.get("run_id") or ""),
+            owner_id=str(state.get("owner_id") or ""),
+            task_id=str(state.get("task_id") or ""),
+            privacy=str(state.get("privacy") or "private"),
+        )
+        # 多查询检索 + 按 URL 去重合并；单查询失败不阻断其余
+        results: list = []
+        seen_urls: set[str] = set()
+        failures: list[str] = []
+        for query in queries:
+            try:
+                items = await source.search(query, limit=5)
+            except Exception as exc:  # noqa: BLE001 —— 搜索失败不阻断回答
+                failures.append(f"{query}（{type(exc).__name__}）")
+                continue
+            for item in items:
+                key = str(item.url).strip().rstrip("/")
+                if key in seen_urls:
+                    continue
+                seen_urls.add(key)
+                results.append(item)
+            if len(results) >= 8:
+                break
+        if not results and failures:
             return {
                 "search_evidence": [],
                 "search_note": (
-                    f"本轮联网搜索不可用（{type(exc).__name__}），回答应如实说明未能获取实时信息。"
+                    "本轮联网搜索不可用（" + "；".join(failures) + "），"
+                    "回答应如实说明未能获取实时信息。"
                 ),
             }
+        if not results:
+            return {
+                "search_evidence": [],
+                "search_note": "本轮联网搜索未返回任何结果，回答应如实说明未检索到相关来源。",
+            }
+        await runtime.emit_step(
+            {
+                "step_id": "chat-search",
+                "queries": queries,
+                "results": len(results),
+                "rewritten": any(q != raw_query.strip() for q in queries),
+            }
+        )
         evidence = [
             "以下为本次用户问题检索到的外部联网内容（公开互联网内容，仅供参考；"
             "回答时请引用来源，不要编造搜索结果之外的内容）："
@@ -203,7 +244,7 @@ def build_chat_multiturn_graph(
                         fetched += 1
                 except Exception:  # noqa: BLE001 —— 单源抓取失败不阻断其余来源
                     body = ""
-            snippet = (item.snippet or body).strip()
+            snippet = (body or item.snippet or "").strip()  # 抓取正文优先，摘要兜底
             evidence.append(f"- {item.title}\n  {item.url}\n  {snippet}")
         if runtime.chat_search_fetch is not None and not fetched:
             evidence.append("（注：本次搜索结果正文均抓取失败，仅有搜索摘要。）")

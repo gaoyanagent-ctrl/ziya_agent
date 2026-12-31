@@ -66,14 +66,26 @@ def _json_view(value: Any) -> Any:
 def build_research_graph(
     service: ResearchService,
     *,
+    query_rewriter: Any = None,
     checkpointer: Any = None,
     graph_version: str = RESEARCH_GRAPH_VERSION,
 ):
-    """构建编译后的调研子图。checkpointer 由 Worker 注入（挂接待落地，如实标记）。"""
+    """构建编译后的调研子图。checkpointer 由 Worker 注入（挂接待落地，如实标记）。
+
+    query_rewriter（W20 增补）：可选 (str) → awaitable list[str] 的 LLM 查询改写
+    回调；未注入或改写失败时用原始查询（调研管道保持单查询语义，取首条）。"""
 
     async def search(state: ResearchGraphState) -> dict:
         query = state.get("query", "")
         limit = state.get("limit", 8)
+        if query_rewriter is not None and query:
+            # W20 增补：口语化目标关键词化（口语长句在关键词引擎上易匹配字典站）
+            try:
+                rewritten = await query_rewriter(query)
+            except Exception:  # noqa: BLE001 —— 改写失败降级原始查询，不阻断调研
+                rewritten = []
+            if rewritten:
+                query = str(rewritten[0])
         try:
             results = await service.search_phase(query, limit=limit)
         except ResearchError as exc:
