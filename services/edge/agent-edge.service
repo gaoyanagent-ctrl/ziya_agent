@@ -1,0 +1,13 @@
+[Unit]
+Description=Agent service loopback forwards to naturedao.tech
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/ssh -NT -F /dev/null -i %h/.config/agent-edge/tunnel -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -R 127.0.0.1:18780:127.0.0.1:18780 -R 127.0.0.1:18781:127.0.0.1:18781 claude@naturedao.tech
+Restart=always
+RestartSec=8
+
+[Install]
+WantedBy=default.target

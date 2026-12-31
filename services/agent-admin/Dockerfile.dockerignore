@@ -1,0 +1,6 @@
+*
+!agent-admin/static
+!agent-admin/admin.py
+!agent-search/requirements.txt
+!agent-search/pages.py
+!agent-search/providers.py

@@ -1,0 +1,27 @@
+name: agent-sandbox
+services:
+  api:
+    build: .
+    ports: ["127.0.0.1:${SANDBOX_PORT:-18781}:8000"]
+    environment:
+      USAGE_DB: /stats/usage.db
+    user: "${SANDBOX_UID:-1000}:${SANDBOX_GID:-1000}"
+    group_add: ["${KVM_GID:?set KVM_GID to the group ID of /dev/kvm}"]
+    devices: ["/dev/kvm:/dev/kvm:rw"]
+    volumes:
+      - ${SANDBOX_HOME:-${HOME}/.config/agent-sandbox}/stats:/stats
+      - ${SANDBOX_HOME:-${HOME}/.config/agent-sandbox}/auth:/auth:ro
+      - ${SANDBOX_HOME:-${HOME}/.config/agent-sandbox}/vmlinuz:/kernel:ro
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=384m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 96
+    mem_limit: 2304m
+    cpus: 1.5
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/readyz',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

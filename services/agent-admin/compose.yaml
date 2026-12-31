@@ -1,0 +1,37 @@
+name: agent-admin
+services:
+  console:
+    build:
+      context: ..
+      dockerfile: agent-admin/Dockerfile
+    ports: ["127.0.0.1:18782:8000"]
+    user: "${ADMIN_UID:-1000}:${ADMIN_GID:-1000}"
+    environment:
+      PUBLIC_ORIGIN: https://agents.naturedao.tech
+      SEARCH_ENGINE: http://agent-search-engine-1:8080
+    volumes:
+      - ${HOME}/.config/agent-admin/verifier:/run/verifier:ro
+      - ${HOME}/.config/agent-search/provider.key:/run/provider.key:ro
+      - ${HOME}/.config/agent-search/provider:/provider
+      - ${HOME}/.config/agent-search/auth:/auth/search
+      - ${HOME}/.config/agent-sandbox/auth:/auth/sandbox
+      - ${HOME}/.config/agent-search/stats:/stats/search:ro
+      - ${HOME}/.config/agent-sandbox/stats:/stats/sandbox:ro
+    networks: [search,sandbox]
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/livez',timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+networks:
+  search:
+    external: true
+    name: agent-search_default
+  sandbox:
+    external: true
+    name: agent-sandbox_default

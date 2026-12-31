@@ -26,3 +26,12 @@
 - 真实凭据只经密钥文件引用注入，禁止提交仓库。
 - 未真实联调的功能保持功能开关关闭并标记「待验收」。
 - 每个工单独立分支 `feat/Wxx-模块`，提交引用工单号。
+
+## 独立联网搜索
+
+[Agent Search 部署及接入说明](services/agent-search/README.md) 包含独立 Docker Compose 服务、每个 Agent 的 Token 管理、HTTP 接口和 Ziya 公开调研授权方式。
+
+## 独立沙箱与公网接入
+
+- [Agent Sandbox 部署及接入说明](services/agent-sandbox/README.md) 覆盖一次性 KVM 虚拟机、Python / Node.js、异步任务和文件回收。
+- [两个服务的域名、Token 管理与运维](services/edge/README.md) 适用于 Ziya 及其他 HTTP 客户端。

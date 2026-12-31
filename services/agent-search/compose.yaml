@@ -1,0 +1,41 @@
+name: agent-search
+services:
+  engine:
+    image: searxng/searxng@sha256:98cd9865379b7e9140baffe5f2f6682a707ace5360c1f8dc4b47ae94f3790fa8
+    volumes:
+      - ./settings.yml:/settings.template:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        sed "s/REPLACE_ON_START/$$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')/" /settings.template > /etc/searxng/settings.yml
+        exec /usr/local/searxng/entrypoint.sh
+    environment:
+      GRANIAN_WORKERS: "1"
+    restart: unless-stopped
+    logging:
+      driver: "none"
+  api:
+    build: .
+    depends_on: [engine]
+    user: "${SEARCH_UID:-1000}:${SEARCH_GID:-1000}"
+    ports:
+      - "127.0.0.1:${SEARCH_PORT:-18780}:8000"
+    environment:
+      USAGE_DB: /stats/usage.db
+      SEARCH_AUTH_DIR: /auth
+      SEARCH_RPM: ${SEARCH_RPM:-30}
+      SEARCH_ENGINE: http://engine:8080
+    volumes:
+      - ${SEARCH_HOME:-${HOME}/.config/agent-search}/provider:/provider:ro
+      - ${SEARCH_HOME:-${HOME}/.config/agent-search}/provider.key:/run/provider.key:ro
+      - ${SEARCH_HOME:-${HOME}/.config/agent-search}/stats:/stats
+      - ${SEARCH_HOME:-${HOME}/.config/agent-search}/auth:/auth:ro
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/readyz',timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

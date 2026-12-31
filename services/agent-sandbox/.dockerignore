@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!main.py
+!vm.py
+!build_guest.py
+!init.py
+!requirements.txt
+!archive.py
+!usage.py
