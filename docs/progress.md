@@ -609,6 +609,7 @@ vite build / contract-check / ruff / mypy 全绿；运行库已迁移 0013，服
 
 ## 更新日志
 
+- 2026-12-31 联网搜索服务接入：Agent Search 真实搜索（同意门禁 + HTTP 适配器 + 前端授权勾选 + 调研抓取 SSRF 加固）；真实冒烟通过（单元 474+1 跳过 / 集成 166+2 跳过 / web 61 / tsc / build / contract / ruff / mypy 全绿）；issue #7 部分处置
 - 2026-12-30 W20 第二轮复查修复交付：B01 逐笔核查 op_key 绑定 / B02 learn 续答真实消费（w14-learn + 迁移 0013）/ B04 角色分离脚本（提交 cbe14f5/016f301/5563960/ba5a565；集成 163+1 跳过；issue #36）
 - 2026-12-29 W20 开发审查第一批修复交付：A01 核查约束 / A02 回复输入 / A03 模拟门禁 / A06 调度进程 / A09 唯一索引（提交 cd7b82f；AT20 集成 10 项；issue #35）
 - 2026-12-29 W19 多轮对话交付：w19-chat 对话图（检查点记忆 + 流式 delta）+ conversation_id 会话 API + 对话页升级（ADR-0019；AT19 验收通过）

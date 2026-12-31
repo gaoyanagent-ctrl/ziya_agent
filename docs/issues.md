@@ -11,7 +11,7 @@
 | 4 | P3 | qwen4 为推理模型：max_tokens 不足时 content 为 null | W00 实测 | W04 已落地：输出预算为思维链预留空间；finish_reason=length 与格式错误区分处理（前者 TOKEN_BUDGET_EXCEEDED 提示提高预算，后者修正最多一次）；reasoning_tokens 单独记录于 usage | 已处置（W04 落地） |
 | 5 | P2 | 拾页当前令牌 scope 未确认，写路径未验证 | W00 | W06 已真实验证写路径：scripts/kb_write_probe.py --execute 恰好创建一条 inbox=true、rag=false 可丢弃笔记，回读 verify_count=1，删除清理成功（evidence/2026-12-28-W06-kb-write-probe.json）；令牌仍只以文件路径出现；专用最小权限令牌签发仍建议（当前令牌含写权限，范围未最小化）；kb:ask/kb_add_url 未启用（费用与外发需用户批准） | 已处置（写路径真实验证；令牌最小化待用户） |
 | 6 | P2 | 无隔离执行节点 | W00 | W09 已交付夹具级 Docker 执行器（仅已审核夹具、功能开关默认关闭、无合格节点诚实拒绝 SANDBOX_UNAVAILABLE）+ 五夹具真实验证 + 销毁记录；真实独立隔离节点到位后接入同一端口 | 部分处置（夹具级已交付，真实节点待提供） |
-| 7 | P2 | 商业模型与搜索 API 未授权 | W00 | W04 云供应商以 HTTP 模拟器接入（ProviderSpec.simulated=true，探测结论 simulated，.example.invalid 域名不真实到达）；未授权禁止真实收费调用 | 待用户授权（W04 模拟先行） |
+| 7 | P2 | 商业模型与搜索 API 未授权 | W00 | W04 云供应商以 HTTP 模拟器接入（ProviderSpec.simulated=true，探测结论 simulated，.example.invalid 域名不真实到达）；未授权禁止真实收费调用。2026-12-31 用户授权独立联网搜索服务（search.naturedao.tech，SearXNG+网关，部署源码 services/agent-search）：Agent 已按同意门禁接入（research+public+web.public.read 授权记录于 task.created，Worker 校验后才真实外发，缺授权诚实失败），真实冒烟通过（集成同意矩阵 3 项+真实服务端到端 SUCCEEDED、报告 simulated=false）；商业模型 API 仍未授权 | 部分处置（搜索服务已接入并真实验证；模型 API 待授权） |
 | 8 | P3 | pnpm 未安装（corepack 可用） | W00 | W12 实际采用 npm + package-lock.json（ADR-0004 第 1 条），pnpm 迁移推迟至 W13 评估 | 已处置（采用替代方案） |
 | 9 | P3 | TypeScript 7 / Vite 8 为新主版本 | W00 探测 | W12 验证：tsc/vite/vitest 组合通过；openapi-typescript 不兼容另记 #18 | 已处置 |
 | 10 | P2 | 手机访问网络路径未定（局域网/穿透） | W00 | 需用户确认；不影响本地开发 | 待用户确认 |
